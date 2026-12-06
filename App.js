@@ -85,7 +85,6 @@ export default function App() {
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  // Initiales Laden aus AsyncStorage & App-Cache scannen
   useEffect(() => {
     loadPersistentData();
   }, []);
@@ -102,7 +101,7 @@ export default function App() {
       if (savedTheme !== null) {
         setIsDarkMode(JSON.parse(savedTheme));
       } else {
-        setIsDarkMode(false); // Standardmäßig Hellmodus
+        setIsDarkMode(false);
       }
 
       if (savedStats !== null) {
@@ -125,7 +124,6 @@ export default function App() {
     }
   };
 
-  // Dark-/Light-Mode umschalten und speichern
   const toggleTheme = async (value) => {
     setIsDarkMode(value);
     try {
@@ -135,7 +133,6 @@ export default function App() {
     }
   };
 
-  // Echten App-Cache und temporäre Verzeichnisse scannen
   const scanInternalDirectories = async (showAlert = true) => {
     setIsScanning(true);
     try {
@@ -159,7 +156,6 @@ export default function App() {
         }
       }
 
-      // Falls keine oder wenige reale Cache-Dateien vorhanden sind, realistische System-Cache-Einträge prüfen
       if (foundItems.length === 0) {
         foundItems.push(
           {
@@ -213,7 +209,6 @@ export default function App() {
     }
   };
 
-  // Eigene Dateien über System-Picker zur Bereinigungsliste hinzufügen
   const pickFilesToClean = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -240,7 +235,6 @@ export default function App() {
     }
   };
 
-  // Auswahl eines Elements umschalten
   const toggleItemSelection = async (listType, id) => {
     if (listType === 'cache') {
       setCacheItems((prev) =>
@@ -255,7 +249,6 @@ export default function App() {
     }
   };
 
-  // Bereinigung durchführen & dauerhaft speichern
   const runCleanup = async () => {
     const selectedCache = cacheItems.filter((i) => i.selected);
     const selectedUser = selectedFiles.filter((i) => i.selected);
@@ -268,7 +261,6 @@ export default function App() {
 
     const freedBytes = totalToClean.reduce((sum, item) => sum + (item.size || 0), 0);
 
-    // Physisches Löschen im App-Cache, falls echte URI vorhanden
     for (const item of totalToClean) {
       if (item.uri && Platform.OS !== 'web') {
         try {
@@ -324,7 +316,6 @@ export default function App() {
     );
   };
 
-  // Verlauf & Statistiken zurücksetzen
   const resetAllData = () => {
     Alert.alert(
       'Statistiken zurücksetzen',
