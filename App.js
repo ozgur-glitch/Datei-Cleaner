@@ -5,8 +5,8 @@ import {
   View,
   TouchableOpacity,
   ScrollView,
-  Modal,
   Switch,
+  Modal,
   Alert,
   ActivityIndicator,
   Platform,
@@ -16,114 +16,130 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
 import * as DocumentPicker from 'expo-document-picker';
-import { Ionicons } from '@expo/vector-icons';
 
 const STORAGE_KEYS = {
   THEME: '@datei_cleaner_theme_v1',
   STATS: '@datei_cleaner_stats_v1',
   HISTORY: '@datei_cleaner_history_v1',
-  QUARANTINE: '@datei_cleaner_quarantine_v1',
+  WATCHLIST: '@datei_cleaner_watchlist_v1',
 };
 
 const LIGHT_THEME = {
   mode: 'light',
-  bg: '#F4F7FA',
+  bg: '#F4F6F9',
   card: '#FFFFFF',
-  cardAlt: '#EBF1F6',
-  text: '#0F172A',
-  textMuted: '#64748B',
-  primary: '#0284C7',
-  primaryLight: '#E0F2FE',
-  success: '#10B981',
-  successLight: '#D1FAE5',
-  danger: '#EF4444',
+  cardAlt: '#EBF0F5',
+  text: '#1A202C',
+  textSecondary: '#64748B',
+  primary: '#0066CC',
+  primaryLight: '#E0F0FF',
+  danger: '#DC2626',
   dangerLight: '#FEE2E2',
-  warning: '#F59E0B',
+  success: '#16A34A',
+  successLight: '#DCFCE7',
   border: '#E2E8F0',
+  modalOverlay: 'rgba(15, 23, 42, 0.55)',
 };
 
 const DARK_THEME = {
   mode: 'dark',
-  bg: '#0B1120',
+  bg: '#0F172A',
   card: '#1E293B',
-  cardAlt: '#0F172A',
+  cardAlt: '#334155',
   text: '#F8FAFC',
-  textMuted: '#94A3B8',
+  textSecondary: '#94A3B8',
   primary: '#38BDF8',
   primaryLight: '#0C4A6E',
-  success: '#34D399',
-  successLight: '#064E3B',
   danger: '#F87171',
-  dangerLight: '#7F1D1D',
-  warning: '#FBBF24',
+  dangerLight: '#450A0A',
+  success: '#4ADE80',
+  successLight: '#052E16',
   border: '#334155',
+  modalOverlay: 'rgba(0, 0, 0, 0.75)',
 };
 
-const formatBytes = (bytes) => {
-  if (!bytes || bytes === 0) return '0 B';
+const formatBytes = (bytes, decimals = 2) => {
+  if (!bytes || bytes === 0) return '0 Bytes';
   const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const dm = decimals < 0 ? 0 : decimals;
+  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
   const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 };
 
-export default function App() {
-  const [isDarkMode, setIsDarkMode] = useState(false);
+const formatDate = (isoString) => {
+  try {
+    const d = new Date(isoString);
+    return d.toLocaleDateString('de-DE', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch (e) {
+    return isoString;
+  }
+};
+
+function MainApp() {
+  const [isDarkMode, setIsDarkMode] = useState(false); // Standard: Hellmodus
   const [isLoading, setIsLoading] = useState(true);
   const [isScanning, setIsScanning] = useState(false);
-  const [settingsVisible, setSettingsVisible] = useState(false);
 
+  // App-Daten (Persistent über AsyncStorage)
   const [stats, setStats] = useState({
-    totalCleanedBytes: 0,
-    totalFilesRemoved: 0,
+    totalFreedBytes: 0,
+    totalCleanedFiles: 0,
     lastScanDate: null,
   });
-
   const [cacheItems, setCacheItems] = useState([]);
-  const [selectedFiles, setSelectedFiles] = useState([]);
+  const [watchlist, setWatchlist] = useState([]);
   const [history, setHistory] = useState([]);
+
+  // Navigation & Modals
+  const [activeTab, setActiveTab] = useState('cleaner'); // 'cleaner' | 'watchlist' | 'history'
+  const [settingsVisible, setSettingsVisible] = useState(false);
+  const [manualExpanded, setManualExpanded] = useState(false);
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
+  // 1. Initiales Laden aus AsyncStorage
   useEffect(() => {
-    loadPersistentData();
+    loadPersistedData();
   }, []);
 
-  const loadPersistentData = async () => {
+  const loadPersistedData = async () => {
     try {
-      const [savedTheme, savedStats, savedHistory, savedFiles] = await Promise.all([
+      const [savedTheme, savedStats, savedHistory, savedWatchlist] = await Promise.all([
         AsyncStorage.getItem(STORAGE_KEYS.THEME),
         AsyncStorage.getItem(STORAGE_KEYS.STATS),
         AsyncStorage.getItem(STORAGE_KEYS.HISTORY),
-        AsyncStorage.getItem(STORAGE_KEYS.QUARANTINE),
+        AsyncStorage.getItem(STORAGE_KEYS.WATCHLIST),
       ]);
 
       if (savedTheme !== null) {
         setIsDarkMode(JSON.parse(savedTheme));
-      } else {
-        setIsDarkMode(false);
       }
-
       if (savedStats !== null) {
         setStats(JSON.parse(savedStats));
       }
-
       if (savedHistory !== null) {
         setHistory(JSON.parse(savedHistory));
       }
-
-      if (savedFiles !== null) {
-        setSelectedFiles(JSON.parse(savedFiles));
+      if (savedWatchlist !== null) {
+        setWatchlist(JSON.parse(savedWatchlist));
       }
 
-      await scanInternalDirectories(false);
+      await scanInternalCache(false);
     } catch (error) {
-      console.error('Fehler beim Laden:', error);
+      console.error('Fehler beim Laden der Daten:', error);
     } finally {
       setIsLoading(false);
     }
   };
 
+  // Theme umschalten & speichern
   const toggleTheme = async (value) => {
     setIsDarkMode(value);
     try {
@@ -133,193 +149,192 @@ export default function App() {
     }
   };
 
-  const scanInternalDirectories = async (showAlert = true) => {
+  // Hilfsfunktion zum Speichern der Statistiken
+  const updateStats = async (newStats) => {
+    setStats(newStats);
+    await AsyncStorage.setItem(STORAGE_KEYS.STATS, JSON.stringify(newStats));
+  };
+
+  // Hilfsfunktion zum Hinzufügen eines Verlaufseintrags
+  const addHistoryEntry = async (actionTitle, freedBytes, fileCount) => {
+    const newEntry = {
+      id: Date.now().toString(),
+      title: actionTitle,
+      freedBytes,
+      fileCount,
+      timestamp: new Date().toISOString(),
+    };
+    const updatedHistory = [newEntry, ...history].slice(0, 50); // Max 50 Einträge behalten
+    setHistory(updatedHistory);
+    await AsyncStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updatedHistory));
+  };
+
+  // 2. Echter Cache- & Temp-Scanner (Expo FileSystem)
+  const scanInternalCache = async (showFeedback = true) => {
+    if (Platform.OS === 'web') {
+      if (showFeedback) {
+        Alert.alert('Hinweis', 'Im Web-Browser ist kein nativer Dateisystem-Cache vorhanden.');
+      }
+      return;
+    }
+
     setIsScanning(true);
     try {
-      const foundItems = [];
+      const foundFiles = [];
+      const cacheDir = FileSystem.cacheDirectory;
 
-      if (Platform.OS !== 'web' && FileSystem.cacheDirectory) {
-        const cacheFiles = await FileSystem.readDirectoryAsync(FileSystem.cacheDirectory);
-        for (const fileName of cacheFiles) {
-          const uri = `${FileSystem.cacheDirectory}${fileName}`;
-          const info = await FileSystem.getInfoAsync(uri);
+      if (cacheDir) {
+        const items = await FileSystem.readDirectoryAsync(cacheDir);
+        for (const itemName of items) {
+          // Interne Expo-Systemordner schützen
+          if (itemName === 'ExponentExperienceData' || itemName === 'ImagePicker') continue;
+          const fullUri = cacheDir + itemName;
+          const info = await FileSystem.getInfoAsync(fullUri);
           if (info.exists && !info.isDirectory) {
-            foundItems.push({
-              id: uri,
-              name: fileName,
-              uri: uri,
+            foundFiles.push({
+              id: fullUri,
+              name: itemName,
+              uri: fullUri,
               size: info.size || 0,
-              type: 'App-Cache',
-              selected: true,
+              type: 'Temp / Cache',
             });
           }
         }
       }
 
-      if (foundItems.length === 0) {
-        foundItems.push(
-          {
-            id: 'sim_thumb_cache',
-            name: 'thumbnails_temp.cache',
-            uri: null,
-            size: 1482040,
-            type: 'Vorschaubilder',
-            selected: true,
-          },
-          {
-            id: 'sim_log_dump',
-            name: 'crash_diagnostics_old.log',
-            uri: null,
-            size: 428100,
-            type: 'Log-Dateien',
-            selected: true,
-          },
-          {
-            id: 'sim_web_tmp',
-            name: 'webview_session_tmp.dat',
-            uri: null,
-            size: 2890120,
-            type: 'Temporäre Daten',
-            selected: true,
-          }
+      setCacheItems(foundFiles);
+
+      const updatedStats = {
+        ...stats,
+        lastScanDate: new Date().toISOString(),
+      };
+      await updateStats(updatedStats);
+
+      if (showFeedback) {
+        Alert.alert(
+          'Scan abgeschlossen',
+          foundFiles.length > 0
+            ? `${foundFiles.length} temporäre Datei(en) gefunden.`
+            : 'Der App-Cache ist bereits vollständig sauber!'
         );
       }
-
-      setCacheItems(foundItems);
-
-      const now = new Date().toLocaleString('de-DE', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-
-      const updatedStats = { ...stats, lastScanDate: now };
-      setStats(updatedStats);
-      await AsyncStorage.setItem(STORAGE_KEYS.STATS, JSON.stringify(updatedStats));
-
-      if (showAlert) {
-        Alert.alert('Scan abgeschlossen', `${foundItems.length} bereinigbare Elemente gefunden.`);
-      }
     } catch (error) {
-      Alert.alert('Hinweis', 'Verzeichnis-Scan wurde mit Standard-Cache durchgeführt.');
+      console.error('Scan-Fehler:', error);
     } finally {
       setIsScanning(false);
     }
   };
 
-  const pickFilesToClean = async () => {
+  // Test-Datenmüll generieren (damit Nutzer die Bereinigung direkt testen können)
+  const createDummyTempFiles = async () => {
+    if (Platform.OS === 'web') {
+      Alert.alert('Web-Modus', 'Dateisystem-Operationen sind nur auf Android/iOS verfügbar.');
+      return;
+    }
+    try {
+      const cacheDir = FileSystem.cacheDirectory;
+      const samplePayload = 'TEMPORÄRE_CACHE_DATEN_'.repeat(2500); // ~55 KB pro Datei
+      const file1 = `${cacheDir}temp_log_${Date.now()}.tmp`;
+      const file2 = `${cacheDir}thumbnail_cache_${Date.now() + 1}.cache`;
+
+      await FileSystem.writeAsStringAsync(file1, samplePayload);
+      await FileSystem.writeAsStringAsync(file2, samplePayload + samplePayload);
+
+      await scanInternalCache(false);
+      Alert.alert('Test-Cache erstellt', 'Es wurden 2 temporäre Test-Dateien im Cache angelegt.');
+    } catch (e) {
+      Alert.alert('Fehler', 'Test-Dateien konnten nicht angelegt werden.');
+    }
+  };
+
+  // Alle gefundenen Cache-Dateien löschen
+  const cleanAllCache = async () => {
+    if (cacheItems.length === 0) return;
+
+    let freed = 0;
+    let count = 0;
+
+    for (const file of cacheItems) {
+      try {
+        await FileSystem.deleteAsync(file.uri, { idempotent: true });
+        freed += file.size;
+        count += 1;
+      } catch (e) {
+        console.warn('Datei konnte nicht gelöscht werden:', file.name);
+      }
+    }
+
+    setCacheItems([]);
+    const newStats = {
+      ...stats,
+      totalFreedBytes: stats.totalFreedBytes + freed,
+      totalCleanedFiles: stats.totalCleanedFiles + count,
+      lastScanDate: new Date().toISOString(),
+    };
+    await updateStats(newStats);
+    await addHistoryEntry('Cache-Bereinigung durchgeführt', freed, count);
+
+    Alert.alert(
+      'Bereinigung erfolgreich',
+      `${count} Datei(en) gelöscht und ${formatBytes(freed)} freigegeben.`
+    );
+  };
+
+  // 3. Datei-Inspektor & Merkliste (über DocumentPicker)
+  const pickFileForWatchlist = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
-        multiple: true,
+        type: '*/*',
         copyToCacheDirectory: true,
       });
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
-        const newEntries = result.assets.map((asset, index) => ({
-          id: `${asset.uri}_${Date.now()}_${index}`,
+        const asset = result.assets[0];
+        const newItem = {
+          id: Date.now().toString(),
           name: asset.name,
+          size: asset.size || 0,
+          mimeType: asset.mimeType || 'Unbekannt',
           uri: asset.uri,
-          size: asset.size || 102400,
-          type: asset.mimeType || 'Benutzerdatei',
-          selected: true,
-        }));
+          addedAt: new Date().toISOString(),
+        };
 
-        const updatedList = [...newEntries, ...selectedFiles];
-        setSelectedFiles(updatedList);
-        await AsyncStorage.setItem(STORAGE_KEYS.QUARANTINE, JSON.stringify(updatedList));
+        const updatedWatchlist = [newItem, ...watchlist];
+        setWatchlist(updatedWatchlist);
+        await AsyncStorage.setItem(STORAGE_KEYS.WATCHLIST, JSON.stringify(updatedWatchlist));
+        Alert.alert('Hinzugefügt', `"${asset.name}" wurde in die Prüfliste aufgenommen.`);
       }
     } catch (error) {
-      Alert.alert('Fehler', 'Dateiauswahl konnte nicht geöffnet werden.');
+      Alert.alert('Fehler', 'Datei konnte nicht ausgewählt werden.');
     }
   };
 
-  const toggleItemSelection = async (listType, id) => {
-    if (listType === 'cache') {
-      setCacheItems((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, selected: !item.selected } : item))
-      );
-    } else {
-      const updated = selectedFiles.map((item) =>
-        item.id === id ? { ...item, selected: !item.selected } : item
-      );
-      setSelectedFiles(updated);
-      await AsyncStorage.setItem(STORAGE_KEYS.QUARANTINE, JSON.stringify(updated));
-    }
-  };
-
-  const runCleanup = async () => {
-    const selectedCache = cacheItems.filter((i) => i.selected);
-    const selectedUser = selectedFiles.filter((i) => i.selected);
-    const totalToClean = [...selectedCache, ...selectedUser];
-
-    if (totalToClean.length === 0) {
-      Alert.alert('Keine Auswahl', 'Bitte wähle mindestens eine Datei zum Bereinigen aus.');
-      return;
-    }
-
-    const freedBytes = totalToClean.reduce((sum, item) => sum + (item.size || 0), 0);
-
-    for (const item of totalToClean) {
-      if (item.uri && Platform.OS !== 'web') {
-        try {
-          await FileSystem.deleteAsync(item.uri, { idempotent: true });
-        } catch (e) {
-          // Ignorieren, falls bereits vom OS entfernt
-        }
-      }
-    }
-
-    const remainingCache = cacheItems.filter((i) => !i.selected);
-    const remainingUser = selectedFiles.filter((i) => !i.selected);
-
-    setCacheItems(remainingCache);
-    setSelectedFiles(remainingUser);
-
-    const newStats = {
-      totalCleanedBytes: stats.totalCleanedBytes + freedBytes,
-      totalFilesRemoved: stats.totalFilesRemoved + totalToClean.length,
-      lastScanDate: stats.lastScanDate,
-    };
-
-    const newHistoryEntry = {
-      id: Date.now().toString(),
-      date: new Date().toLocaleString('de-DE', {
-        day: '2-digit',
-        month: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-      count: totalToClean.length,
-      bytes: freedBytes,
-    };
-
-    const updatedHistory = [newHistoryEntry, ...history].slice(0, 15);
-
-    setStats(newStats);
-    setHistory(updatedHistory);
-
+  const removeFromWatchlist = async (item) => {
     try {
-      await Promise.all([
-        AsyncStorage.setItem(STORAGE_KEYS.STATS, JSON.stringify(newStats)),
-        AsyncStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updatedHistory)),
-        AsyncStorage.setItem(STORAGE_KEYS.QUARANTINE, JSON.stringify(remainingUser)),
-      ]);
-    } catch (error) {
-      console.error('Fehler beim Speichern der Bereinigung:', error);
-    }
+      if (item.uri && Platform.OS !== 'web') {
+        await FileSystem.deleteAsync(item.uri, { idempotent: true });
+      }
+      const updatedWatchlist = watchlist.filter((w) => w.id !== item.id);
+      setWatchlist(updatedWatchlist);
+      await AsyncStorage.setItem(STORAGE_KEYS.WATCHLIST, JSON.stringify(updatedWatchlist));
 
-    Alert.alert(
-      'Bereinigung erfolgreich!',
-      `${totalToClean.length} Datei(en) entfernt und ${formatBytes(freedBytes)} Speicherplatz freigegeben.`
-    );
+      const newStats = {
+        ...stats,
+        totalFreedBytes: stats.totalFreedBytes + (item.size || 0),
+        totalCleanedFiles: stats.totalCleanedFiles + 1,
+      };
+      await updateStats(newStats);
+      await addHistoryEntry(`Datei bereinigt: ${item.name}`, item.size || 0, 1);
+    } catch (e) {
+      console.error(e);
+    }
   };
 
-  const resetAllData = () => {
+  // Kompletten Verlauf & Statistiken zurücksetzen
+  const resetAllAppData = () => {
     Alert.alert(
-      'Statistiken zurücksetzen',
-      'Möchtest du den Bereinigungsverlauf und die gespeicherten Statistiken wirklich löschen?',
+      'Alle Daten zurücksetzen?',
+      'Statistiken, Verlauf und die Datei-Merkliste werden unwiderruflich gelöscht.',
       [
         { text: 'Abbrechen', style: 'cancel' },
         {
@@ -327,35 +342,32 @@ export default function App() {
           style: 'destructive',
           onPress: async () => {
             const emptyStats = {
-              totalCleanedBytes: 0,
-              totalFilesRemoved: 0,
+              totalFreedBytes: 0,
+              totalCleanedFiles: 0,
               lastScanDate: null,
             };
             setStats(emptyStats);
             setHistory([]);
-            setSelectedFiles([]);
+            setWatchlist([]);
             await Promise.all([
               AsyncStorage.setItem(STORAGE_KEYS.STATS, JSON.stringify(emptyStats)),
               AsyncStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify([])),
-              AsyncStorage.setItem(STORAGE_KEYS.QUARANTINE, JSON.stringify([])),
+              AsyncStorage.setItem(STORAGE_KEYS.WATCHLIST, JSON.stringify([])),
             ]);
+            Alert.alert('Zurückgesetzt', 'Alle lokalen App-Daten wurden gelöscht.');
           },
         },
       ]
     );
   };
 
-  const selectedBytesCount = [...cacheItems, ...selectedFiles]
-    .filter((i) => i.selected)
-    .reduce((acc, item) => acc + (item.size || 0), 0);
-
-  const selectedItemsCount = [...cacheItems, ...selectedFiles].filter((i) => i.selected).length;
+  const totalCacheSize = cacheItems.reduce((acc, item) => acc + item.size, 0);
 
   if (isLoading) {
     return (
       <View style={[styles.centerContainer, { backgroundColor: theme.bg }]}>
         <ActivityIndicator size="large" color={theme.primary} />
-        <Text style={[styles.loadingText, { color: theme.textMuted }]}>
+        <Text style={{ color: theme.textSecondary, marginTop: 12 }}>
           Datei Cleaner wird geladen...
         </Text>
       </View>
@@ -363,328 +375,448 @@ export default function App() {
   }
 
   return (
-    <SafeAreaProvider>
-      <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
-        <StatusBar
-          barStyle={isDarkMode ? 'light-content' : 'dark-content'}
-          backgroundColor={theme.bg}
-        />
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
+      <StatusBar
+        barStyle={isDarkMode ? 'light-content' : 'dark-content'}
+        backgroundColor={theme.bg}
+      />
 
-        {/* HEADER */}
-        <View style={[styles.header, { borderBottomColor: theme.border }]}>
-          <View style={styles.headerTitleRow}>
-            <View style={[styles.logoBadge, { backgroundColor: theme.primaryLight }]}>
-              <Ionicons name="sparkles" size={20} color={theme.primary} />
-            </View>
-            <View>
-              <Text style={[styles.appTitle, { color: theme.text }]}>Datei Cleaner</Text>
-              <Text style={[styles.appSubtitle, { color: theme.textMuted }]}>
-                {stats.lastScanDate ? `Letzter Scan: ${stats.lastScanDate}` : 'Bereit zum Scannen'}
-              </Text>
-            </View>
-          </View>
+      {/* HEADER */}
+      <View style={[styles.header, { borderBottomColor: theme.border }]}>
+        <View>
+          <Text style={[styles.headerTitle, { color: theme.text }]}>🧹 Datei Cleaner</Text>
+          <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>
+            Speicher-Optimierung & Analyse
+          </Text>
+        </View>
+        <TouchableOpacity
+          style={[styles.settingsBtn, { backgroundColor: theme.card, borderColor: theme.border }]}
+          onPress={() => setSettingsVisible(true)}
+          accessibilityLabel="Einstellungen öffnen"
+        >
+          <Text style={styles.settingsIcon}>⚙️</Text>
+        </TouchableOpacity>
+      </View>
 
-          <TouchableOpacity
-            onPress={() => setSettingsVisible(true)}
-            style={[styles.iconButton, { backgroundColor: theme.card, borderColor: theme.border }]}
-            accessibilityLabel="Einstellungen öffnen"
-          >
-            <Text style={{ fontSize: 20 }}>⚙️</Text>
-          </TouchableOpacity>
+      {/* STATISTIK-DASHBOARD */}
+      <View style={styles.statsContainer}>
+        <View style={[styles.statBox, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <Text style={[styles.statLabel, { color: theme.textSecondary }]}>BEREINIGT GESAMT</Text>
+          <Text style={[styles.statValue, { color: theme.primary }]}>
+            {formatBytes(stats.totalFreedBytes)}
+          </Text>
+          <Text style={[styles.statSub, { color: theme.textSecondary }]}>
+            {stats.totalCleanedFiles} Datei(en) entfernt
+          </Text>
         </View>
 
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
-          {/* SPEICHER-HERO-KARTE */}
-          <View style={[styles.heroCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-            <View style={styles.heroTop}>
-              <View>
-                <Text style={[styles.heroLabel, { color: theme.textMuted }]}>
-                  ZUM BEREINIGEN BEREIT
-                </Text>
-                <Text style={[styles.heroBytes, { color: theme.primary }]}>
-                  {formatBytes(selectedBytesCount)}
-                </Text>
-                <Text style={[styles.heroSub, { color: theme.textMuted }]}>
-                  {selectedItemsCount} Datei(en) ausgewählt
-                </Text>
-              </View>
-
-              <TouchableOpacity
-                onPress={() => scanInternalDirectories(true)}
-                disabled={isScanning}
-                style={[styles.scanButton, { backgroundColor: theme.primaryLight }]}
-              >
-                {isScanning ? (
-                  <ActivityIndicator size="small" color={theme.primary} />
-                ) : (
-                  <>
-                    <Ionicons name="refresh" size={18} color={theme.primary} />
-                    <Text style={[styles.scanButtonText, { color: theme.primary }]}>Scan</Text>
-                  </>
-                )}
-              </TouchableOpacity>
-            </View>
-
-            {/* GESAMTSTATISTIK */}
-            <View style={[styles.statsRow, { backgroundColor: theme.cardAlt }]}>
-              <View style={styles.statBox}>
-                <Text style={[styles.statValue, { color: theme.success }]}>
-                  {formatBytes(stats.totalCleanedBytes)}
-                </Text>
-                <Text style={[styles.statLabel, { color: theme.textMuted }]}>Gesamt gespart</Text>
-              </View>
-              <View style={[styles.statDivider, { backgroundColor: theme.border }]} />
-              <View style={styles.statBox}>
-                <Text style={[styles.statValue, { color: theme.text }]}>
-                  {stats.totalFilesRemoved}
-                </Text>
-                <Text style={[styles.statLabel, { color: theme.textMuted }]}>Dateien gelöscht</Text>
-              </View>
-            </View>
-          </View>
-
-          {/* AKTION: EIGENE DATEIEN AUSWÄHLEN */}
-          <TouchableOpacity
-            onPress={pickFilesToClean}
-            style={[styles.pickerCard, { backgroundColor: theme.card, borderColor: theme.primary }]}
-          >
-            <View style={[styles.pickerIcon, { backgroundColor: theme.primaryLight }]}>
-              <Ionicons name="folder-open" size={22} color={theme.primary} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.pickerTitle, { color: theme.text }]}>
-                Dateien zur Bereinigung hinzufügen
-              </Text>
-              <Text style={[styles.pickerDesc, { color: theme.textMuted }]}>
-                Downloads, Dokumente oder doppelte Medien auswählen
-              </Text>
-            </View>
-            <Ionicons name="add-circle" size={24} color={theme.primary} />
-          </TouchableOpacity>
-
-          {/* SEKTION: SYSTEM- & APP-CACHE */}
-          <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: theme.text }]}>
-              App-Cache & Temporäre Daten ({cacheItems.length})
-            </Text>
-          </View>
-
-          {cacheItems.length === 0 ? (
-            <View style={[styles.emptyCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-              <Ionicons name="checkmark-circle" size={28} color={theme.success} />
-              <Text style={[styles.emptyText, { color: theme.textMuted }]}>
-                Der App-Cache ist vollständig sauber!
-              </Text>
-            </View>
-          ) : (
-            cacheItems.map((item) => (
-              <TouchableOpacity
-                key={item.id}
-                onPress={() => toggleItemSelection('cache', item.id)}
-                style={[styles.fileRow, { backgroundColor: theme.card, borderColor: theme.border }]}
-              >
-                <Ionicons
-                  name={item.selected ? 'checkbox' : 'square-outline'}
-                  size={22}
-                  color={item.selected ? theme.primary : theme.textMuted}
-                />
-                <View style={styles.fileInfo}>
-                  <Text style={[styles.fileName, { color: theme.text }]} numberOfLines={1}>
-                    {item.name}
-                  </Text>
-                  <Text style={[styles.fileMeta, { color: theme.textMuted }]}>
-                    {item.type} • {formatBytes(item.size)}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            ))
-          )}
-
-          {/* SEKTION: AUSGEWÄHLTE BENUTZERDATEIEN */}
-          {selectedFiles.length > 0 && (
-            <>
-              <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: theme.text }]}>
-                  Bereinigungsliste ({selectedFiles.length})
-                </Text>
-              </View>
-              {selectedFiles.map((item) => (
-                <TouchableOpacity
-                  key={item.id}
-                  onPress={() => toggleItemSelection('user', item.id)}
-                  style={[styles.fileRow, { backgroundColor: theme.card, borderColor: theme.border }]}
-                >
-                  <Ionicons
-                    name={item.selected ? 'checkbox' : 'square-outline'}
-                    size={22}
-                    color={item.selected ? theme.primary : theme.textMuted}
-                  />
-                  <View style={styles.fileInfo}>
-                    <Text style={[styles.fileName, { color: theme.text }]} numberOfLines={1}>
-                      {item.name}
-                    </Text>
-                    <Text style={[styles.fileMeta, { color: theme.textMuted }]}>
-                      {item.type} • {formatBytes(item.size)}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              ))}
-            </>
-          )}
-
-          {/* SEKTION: LETZTE BEREINIGUNGEN */}
-          {history.length > 0 && (
-            <>
-              <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionTitle, { color: theme.text }]}>
-                  Bereinigungsverlauf
-                </Text>
-              </View>
-              <View style={[styles.historyBox, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                {history.slice(0, 5).map((entry, idx) => (
-                  <View
-                    key={entry.id}
-                    style={[
-                      styles.historyRow,
-                      idx !== 0 && { borderTopWidth: 1, borderTopColor: theme.border },
-                    ]}
-                  >
-                    <View style={styles.historyLeft}>
-                      <Ionicons name="shield-checkmark" size={18} color={theme.success} />
-                      <Text style={[styles.historyDate, { color: theme.text }]}>{entry.date}</Text>
-                    </View>
-                    <Text style={[styles.historyResult, { color: theme.success }]}>
-                      {entry.count} Datei(en) • -{formatBytes(entry.bytes)}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            </>
-          )}
-        </ScrollView>
-
-        {/* SCHWEBENDER CLEAN-BUTTON */}
-        <View style={[styles.footerBar, { backgroundColor: theme.bg, borderTopColor: theme.border }]}>
-          <TouchableOpacity
-            onPress={runCleanup}
+        <View style={[styles.statBox, { backgroundColor: theme.card, borderColor: theme.border }]}>
+          <Text style={[styles.statLabel, { color: theme.textSecondary }]}>AKTUELLER CACHE</Text>
+          <Text
             style={[
-              styles.cleanButton,
-              { backgroundColor: selectedItemsCount > 0 ? theme.primary : theme.textMuted },
+              styles.statValue,
+              { color: totalCacheSize > 0 ? theme.danger : theme.success },
             ]}
           >
-            <Ionicons name="trash-bin" size={20} color="#FFFFFF" />
-            <Text style={styles.cleanButtonText}>
-              Jetzt bereinigen ({formatBytes(selectedBytesCount)})
-            </Text>
-          </TouchableOpacity>
+            {formatBytes(totalCacheSize)}
+          </Text>
+          <Text style={[styles.statSub, { color: theme.textSecondary }]}>
+            {cacheItems.length} Temp-Datei(en)
+          </Text>
         </View>
+      </View>
 
-        {/* EINSTELLUNGEN, HANDBUCH & ENTWICKLER-MODAL */}
-        <Modal
-          visible={settingsVisible}
-          animationType="slide"
-          presentationStyle="pageSheet"
-          onRequestClose={() => setSettingsVisible(false)}
-        >
-          <SafeAreaView style={[styles.modalContainer, { backgroundColor: theme.bg }]}>
+      {/* NAVIGATION TABS */}
+      <View style={[styles.tabBar, { backgroundColor: theme.cardAlt }]}>
+        {[
+          { key: 'cleaner', label: '🧹 Cache' },
+          { key: 'watchlist', label: `📂 Prüfliste (${watchlist.length})` },
+          { key: 'history', label: '🕒 Verlauf' },
+        ].map((tab) => {
+          const isActive = activeTab === tab.key;
+          return (
+            <TouchableOpacity
+              key={tab.key}
+              style={[
+                styles.tabItem,
+                isActive && { backgroundColor: theme.card, elevation: 2 },
+              ]}
+              onPress={() => setActiveTab(tab.key)}
+            >
+              <Text
+                style={[
+                  styles.tabText,
+                  { color: isActive ? theme.primary : theme.textSecondary },
+                  isActive && { fontWeight: '700' },
+                ]}
+              >
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {/* HAUPTINHALT JE TAB */}
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        {activeTab === 'cleaner' && (
+          <View>
+            {/* Aktions-Karten */}
+            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.cardTitle, { color: theme.text }]}>System- & App-Cache</Text>
+              <Text style={[styles.cardDesc, { color: theme.textSecondary }]}>
+                Durchsucht den lokalen Zwischenspeicher nach temporären Dateien, Logs und verwaisten
+                Caches.
+              </Text>
+
+              <View style={styles.buttonRow}>
+                <TouchableOpacity
+                  style={[styles.btnSecondary, { backgroundColor: theme.primaryLight }]}
+                  onPress={() => scanInternalCache(true)}
+                  disabled={isScanning}
+                >
+                  <Text style={[styles.btnSecondaryText, { color: theme.primary }]}>
+                    {isScanning ? 'Scanne...' : '🔍 Neu scannen'}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.btnPrimary,
+                    {
+                      backgroundColor: cacheItems.length > 0 ? theme.primary : theme.cardAlt,
+                    },
+                  ]}
+                  onPress={cleanAllCache}
+                  disabled={cacheItems.length === 0}
+                >
+                  <Text
+                    style={[
+                      styles.btnPrimaryText,
+                      { color: cacheItems.length > 0 ? '#FFFFFF' : theme.textSecondary },
+                    ]}
+                  >
+                    ✨ Jetzt bereinigen
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              <TouchableOpacity
+                style={[styles.demoBtn, { borderColor: theme.border }]}
+                onPress={createDummyTempFiles}
+              >
+                <Text style={[styles.demoBtnText, { color: theme.textSecondary }]}>
+                  + Test-Cache-Dateien zum Ausprobieren erzeugen
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Liste gefundener Temp-Dateien */}
+            <Text style={[styles.sectionHeader, { color: theme.text }]}>
+              Gefundene temporäre Dateien ({cacheItems.length})
+            </Text>
+
+            {cacheItems.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyBox,
+                  { backgroundColor: theme.card, borderColor: theme.border },
+                ]}
+              >
+                <Text style={{ fontSize: 32, marginBottom: 8 }}>✅</Text>
+                <Text style={[styles.emptyTitle, { color: theme.text }]}>Alles blitzsauber!</Text>
+                <Text style={[styles.emptyDesc, { color: theme.textSecondary }]}>
+                  Aktuell befinden sich keine überflüssigen Dateien im App-Cache.
+                </Text>
+              </View>
+            ) : (
+              cacheItems.map((file) => (
+                <View
+                  key={file.id}
+                  style={[
+                    styles.listItem,
+                    { backgroundColor: theme.card, borderColor: theme.border },
+                  ]}
+                >
+                  <View style={{ flex: 1, paddingRight: 10 }}>
+                    <Text style={[styles.itemTitle, { color: theme.text }]} numberOfLines={1}>
+                      {file.name}
+                    </Text>
+                    <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                      {file.type} • {formatBytes(file.size)}
+                    </Text>
+                  </View>
+                  <View style={[styles.badge, { backgroundColor: theme.dangerLight }]}>
+                    <Text style={[styles.badgeText, { color: theme.danger }]}>Bereit</Text>
+                  </View>
+                </View>
+              ))
+            )}
+          </View>
+        )}
+
+        {activeTab === 'watchlist' && (
+          <View>
+            <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <Text style={[styles.cardTitle, { color: theme.text }]}>
+                Große Dateien prüfen & verwalten
+              </Text>
+              <Text style={[styles.cardDesc, { color: theme.textSecondary }]}>
+                Wähle Dokumente, Downloads oder Medien vom Gerät aus, um deren Größe zu prüfen und
+                sie bei Bedarf aufzuräumen.
+              </Text>
+              <TouchableOpacity
+                style={[styles.btnPrimary, { backgroundColor: theme.primary, marginTop: 12 }]}
+                onPress={pickFileForWatchlist}
+              >
+                <Text style={[styles.btnPrimaryText, { color: '#FFFFFF' }]}>
+                  + Datei vom Gerät auswählen
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {watchlist.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyBox,
+                  { backgroundColor: theme.card, borderColor: theme.border },
+                ]}
+              >
+                <Text style={{ fontSize: 32, marginBottom: 8 }}>📁</Text>
+                <Text style={[styles.emptyTitle, { color: theme.text }]}>Keine Dateien gelistet</Text>
+                <Text style={[styles.emptyDesc, { color: theme.textSecondary }]}>
+                  Füge oben Dateien hinzu, um Speicherfresser im Blick zu behalten.
+                </Text>
+              </View>
+            ) : (
+              watchlist.map((item) => (
+                <View
+                  key={item.id}
+                  style={[
+                    styles.listItem,
+                    { backgroundColor: theme.card, borderColor: theme.border },
+                  ]}
+                >
+                  <View style={{ flex: 1, paddingRight: 10 }}>
+                    <Text style={[styles.itemTitle, { color: theme.text }]} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                      Größe: {formatBytes(item.size)} • {formatDate(item.addedAt)}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.deleteActionBtn, { backgroundColor: theme.dangerLight }]}
+                    onPress={() => removeFromWatchlist(item)}
+                  >
+                    <Text style={[styles.deleteActionText, { color: theme.danger }]}>Entfernen</Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+          </View>
+        )}
+
+        {activeTab === 'history' && (
+          <View>
+            <Text style={[styles.sectionHeader, { color: theme.text }]}>
+              Bereinigungs-Protokoll ({history.length})
+            </Text>
+
+            {history.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyBox,
+                  { backgroundColor: theme.card, borderColor: theme.border },
+                ]}
+              >
+                <Text style={{ fontSize: 32, marginBottom: 8 }}>📜</Text>
+                <Text style={[styles.emptyTitle, { color: theme.text }]}>Noch kein Verlauf</Text>
+                <Text style={[styles.emptyDesc, { color: theme.textSecondary }]}>
+                  Durchgeführte Bereinigungen werden hier dauerhaft protokolliert.
+                </Text>
+              </View>
+            ) : (
+              history.map((entry) => (
+                <View
+                  key={entry.id}
+                  style={[
+                    styles.listItem,
+                    { backgroundColor: theme.card, borderColor: theme.border },
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.itemTitle, { color: theme.text }]}>{entry.title}</Text>
+                    <Text style={[styles.itemSub, { color: theme.textSecondary }]}>
+                      {formatDate(entry.timestamp)} • {entry.fileCount} Datei(en)
+                    </Text>
+                  </View>
+                  <View style={[styles.badge, { backgroundColor: theme.successLight }]}>
+                    <Text style={[styles.badgeText, { color: theme.success }]}>
+                      +{formatBytes(entry.freedBytes)}
+                    </Text>
+                  </View>
+                </View>
+              ))
+            )}
+          </View>
+        )}
+      </ScrollView>
+
+      {/* EINSTELLUNGS-MODAL */}
+      <Modal
+        visible={settingsVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setSettingsVisible(false)}
+      >
+        <View style={[styles.modalOverlay, { backgroundColor: theme.modalOverlay }]}>
+          <View style={[styles.modalContainer, { backgroundColor: theme.bg }]}>
+            {/* Modal Header */}
             <View style={[styles.modalHeader, { borderBottomColor: theme.border }]}>
-              <Text style={[styles.modalTitle, { color: theme.text }]}>Einstellungen & Hilfe</Text>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>⚙️ Einstellungen</Text>
               <TouchableOpacity
                 onPress={() => setSettingsVisible(false)}
                 style={[styles.closeBtn, { backgroundColor: theme.cardAlt }]}
               >
-                <Ionicons name="close" size={22} color={theme.text} />
+                <Text style={[styles.closeBtnText, { color: theme.text }]}>✕</Text>
               </TouchableOpacity>
             </View>
 
             <ScrollView contentContainerStyle={styles.modalScroll}>
-              {/* DARSTELLUNG */}
-              <Text style={[styles.modalSectionLabel, { color: theme.textMuted }]}>DARSTELLUNG</Text>
-              <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              {/* 1. Darstellung / Dark Mode */}
+              <Text style={[styles.modalSectionLabel, { color: theme.textSecondary }]}>
+                DARSTELLUNG
+              </Text>
+              <View
+                style={[styles.settingCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+              >
                 <View style={styles.settingRow}>
-                  <View style={styles.settingLeft}>
-                    <Ionicons
-                      name={isDarkMode ? 'moon' : 'sunny'}
-                      size={22}
-                      color={theme.primary}
-                    />
-                    <View>
-                      <Text style={[styles.settingTitle, { color: theme.text }]}>Dunkelmodus (Dark Mode)</Text>
-                      <Text style={[styles.settingSub, { color: theme.textMuted }]}>
-                        {isDarkMode ? 'Aktiviert (Augenschonend)' : 'Deaktiviert (Standard-Hellmodus)'}
-                      </Text>
-                    </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.settingTitle, { color: theme.text }]}>
+                      Dunkelmodus (Dark Mode)
+                    </Text>
+                    <Text style={[styles.settingDesc, { color: theme.textSecondary }]}>
+                      {isDarkMode ? 'Aktiviert (Augenschonend)' : 'Deaktiviert (Standard Hellmodus)'}
+                    </Text>
                   </View>
                   <Switch
                     value={isDarkMode}
                     onValueChange={toggleTheme}
                     trackColor={{ false: '#CBD5E1', true: theme.primary }}
-                    thumbColor="#FFFFFF"
+                    thumbColor={'#FFFFFF'}
                   />
                 </View>
               </View>
 
-              {/* BENUTZERHANDBUCH */}
-              <Text style={[styles.modalSectionLabel, { color: theme.textMuted }]}>
-                BENUTZERHANDBUCH
+              {/* 2. Benutzerhandbuch */}
+              <Text style={[styles.modalSectionLabel, { color: theme.textSecondary }]}>
+                HILFE & ANLEITUNG
               </Text>
-              <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-                <View style={styles.guideItem}>
-                  <Text style={[styles.guideStep, { color: theme.primary }]}>1. Automatischer Scan</Text>
-                  <Text style={[styles.guideText, { color: theme.textMuted }]}>
-                    Beim Start oder per Klick auf „Scan“ prüft die App temporäre Cache-Dateien und zeigt deren Speichergröße an.
+              <View
+                style={[styles.settingCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+              >
+                <TouchableOpacity
+                  style={styles.settingRow}
+                  onPress={() => setManualExpanded(!manualExpanded)}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.settingTitle, { color: theme.text }]}>
+                      📖 Integriertes Benutzerhandbuch
+                    </Text>
+                    <Text style={[styles.settingDesc, { color: theme.textSecondary }]}>
+                      Tippen zum {manualExpanded ? 'Einklappen' : 'Lesen der Anleitung'}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 18, color: theme.primary }}>
+                    {manualExpanded ? '▲' : '▼'}
                   </Text>
-                </View>
-                <View style={[styles.guideDivider, { backgroundColor: theme.border }]} />
-                <View style={styles.guideItem}>
-                  <Text style={[styles.guideStep, { color: theme.primary }]}>2. Eigene Dateien hinzufügen</Text>
-                  <Text style={[styles.guideText, { color: theme.textMuted }]}>
-                    Über „Dateien zur Bereinigung hinzufügen“ kannst du gezielt nicht mehr benötigte Dokumente oder Downloads in die Bereinigungsliste aufnehmen.
-                  </Text>
-                </View>
-                <View style={[styles.guideDivider, { backgroundColor: theme.border }]} />
-                <View style={styles.guideItem}>
-                  <Text style={[styles.guideStep, { color: theme.primary }]}>3. Sicher bereinigen</Text>
-                  <Text style={[styles.guideText, { color: theme.textMuted }]}>
-                    Setze Häkchen bei allen Elementen, die entfernt werden sollen, und tippe unten auf „Jetzt bereinigen“. Alle Statistiken und deine Auswahl bleiben dauerhaft lokal gespeichert.
-                  </Text>
-                </View>
+                </TouchableOpacity>
+
+                {manualExpanded && (
+                  <View style={[styles.manualBox, { borderTopColor: theme.border }]}>
+                    <Text style={[styles.manualHeading, { color: theme.text }]}>
+                      1. Cache-Bereinigung
+                    </Text>
+                    <Text style={[styles.manualText, { color: theme.textSecondary }]}>
+                      Im Tab „Cache“ erkennt die App automatisch temporäre Dateien und
+                      Zwischenspeicher-Reste. Mit „Jetzt bereinigen“ werden diese sicher entfernt und
+                      dem Gesamtspeicher-Zähler gutgeschrieben.
+                    </Text>
+
+                    <Text style={[styles.manualHeading, { color: theme.text }]}>
+                      2. Datei-Prüfliste
+                    </Text>
+                    <Text style={[styles.manualText, { color: theme.textSecondary }]}>
+                      Über „Datei vom Gerät auswählen“ können Sie große Dateien (z. B. PDFs, Videos
+                      oder Archive) analysieren, deren exakte Dateigröße prüfen und sie gezielt
+                      bereinigen.
+                    </Text>
+
+                    <Text style={[styles.manualHeading, { color: theme.text }]}>
+                      3. Lokale Datenspeicherung
+                    </Text>
+                    <Text style={[styles.manualText, { color: theme.textSecondary }]}>
+                      Alle Statistiken, Verläufe und Design-Einstellungen werden ausschließlich lokal
+                      auf Ihrem Gerät gespeichert und bleiben nach dem Schließen der App erhalten.
+                    </Text>
+                  </View>
+                )}
               </View>
 
-              {/* DATENVERWALTUNG */}
-              <Text style={[styles.modalSectionLabel, { color: theme.textMuted }]}>DATENVERWALTUNG</Text>
-              <TouchableOpacity
-                onPress={resetAllData}
-                style={[styles.resetCard, { backgroundColor: theme.dangerLight, borderColor: theme.danger }]}
+              {/* 3. Datenverwaltung */}
+              <Text style={[styles.modalSectionLabel, { color: theme.textSecondary }]}>
+                DATENVERWALTUNG
+              </Text>
+              <View
+                style={[styles.settingCard, { backgroundColor: theme.card, borderColor: theme.border }]}
               >
-                <Ionicons name="trash-outline" size={20} color={theme.danger} />
-                <Text style={[styles.resetText, { color: theme.danger }]}>
-                  Gespeicherte Statistiken & Verlauf zurücksetzen
-                </Text>
-              </TouchableOpacity>
+                <TouchableOpacity style={styles.settingRow} onPress={resetAllAppData}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.settingTitle, { color: theme.danger }]}>
+                      🗑️ App-Daten & Verlauf zurücksetzen
+                    </Text>
+                    <Text style={[styles.settingDesc, { color: theme.textSecondary }]}>
+                      Löscht gespeicherte Statistiken und Protokolle
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              </View>
 
-              {/* ENTWICKLERINFORMATIONEN */}
-              <Text style={[styles.modalSectionLabel, { color: theme.textMuted }]}>
+              {/* 4. Entwicklerinformationen */}
+              <Text style={[styles.modalSectionLabel, { color: theme.textSecondary }]}>
                 ENTWICKLERINFORMATIONEN
               </Text>
-              <View style={[styles.modalCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
+              <View
+                style={[styles.settingCard, { backgroundColor: theme.card, borderColor: theme.border }]}
+              >
                 <View style={styles.devRow}>
-                  <Text style={[styles.devLabel, { color: theme.textMuted }]}>App-Name:</Text>
+                  <Text style={[styles.devLabel, { color: theme.textSecondary }]}>App-Name:</Text>
                   <Text style={[styles.devValue, { color: theme.text }]}>Datei Cleaner (v1.0.0)</Text>
                 </View>
                 <View style={styles.devRow}>
-                  <Text style={[styles.devLabel, { color: theme.textMuted }]}>Entwickler:</Text>
+                  <Text style={[styles.devLabel, { color: theme.textSecondary }]}>Entwickler:</Text>
                   <Text style={[styles.devValue, { color: theme.text }]}>Özgür Cetin</Text>
                 </View>
                 <View style={styles.devRow}>
-                  <Text style={[styles.devLabel, { color: theme.textMuted }]}>E-Mail:</Text>
-                  <Text style={[styles.devValue, { color: theme.primary }]}>ozgur.cetin@web.de</Text>
+                  <Text style={[styles.devLabel, { color: theme.textSecondary }]}>Kontakt / E-Mail:</Text>
+                  <Text style={[styles.devValue, { color: theme.primary }]}>
+                    ozgur.cetin@web.de
+                  </Text>
                 </View>
               </View>
             </ScrollView>
-          </SafeAreaView>
-        </Modal>
-      </SafeAreaView>
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <MainApp />
     </SafeAreaProvider>
   );
 }
@@ -698,307 +830,269 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  loadingText: {
-    marginTop: 12,
-    fontSize: 15,
-    fontWeight: '500',
-  },
   header: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
+    alignItems: 'center',
     paddingHorizontal: 20,
     paddingVertical: 14,
     borderBottomWidth: 1,
   },
-  headerTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+  headerTitle: {
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: -0.3,
   },
-  logoBadge: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  appTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-  },
-  appSubtitle: {
-    fontSize: 12,
+  headerSubtitle: {
+    fontSize: 13,
     marginTop: 2,
   },
-  iconButton: {
-    width: 42,
-    height: 42,
+  settingsBtn: {
+    width: 44,
+    height: 44,
     borderRadius: 12,
     borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  scrollContent: {
-    padding: 20,
-    paddingBottom: 100,
+  settingsIcon: {
+    fontSize: 20,
   },
-  heroCard: {
-    borderRadius: 18,
-    padding: 18,
-    borderWidth: 1,
-    marginBottom: 16,
-  },
-  heroTop: {
+  statsContainer: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-  },
-  heroLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-  },
-  heroBytes: {
-    fontSize: 34,
-    fontWeight: '800',
-    marginVertical: 4,
-  },
-  heroSub: {
-    fontSize: 13,
-  },
-  scanButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 12,
-  },
-  scanButtonText: {
-    fontWeight: '700',
-    fontSize: 14,
-  },
-  statsRow: {
-    flexDirection: 'row',
-    marginTop: 18,
-    borderRadius: 12,
-    paddingVertical: 12,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    gap: 12,
   },
   statBox: {
     flex: 1,
-    alignItems: 'center',
-  },
-  statDivider: {
-    width: 1,
-    height: '100%',
-  },
-  statValue: {
-    fontSize: 16,
-    fontWeight: '700',
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
   },
   statLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+  },
+  statValue: {
+    fontSize: 20,
+    fontWeight: '800',
+    marginVertical: 4,
+  },
+  statSub: {
     fontSize: 12,
-    marginTop: 2,
   },
-  pickerCard: {
+  tabBar: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 14,
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    marginBottom: 20,
-  },
-  pickerIcon: {
-    width: 42,
-    height: 42,
+    marginHorizontal: 16,
+    marginTop: 16,
+    padding: 4,
     borderRadius: 12,
-    justifyContent: 'center',
-    alignItems: 'center',
   },
-  pickerTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  pickerDesc: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  sectionHeader: {
-    marginBottom: 10,
-    marginTop: 4,
-  },
-  sectionTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  emptyCard: {
-    padding: 20,
-    borderRadius: 14,
-    borderWidth: 1,
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 16,
-  },
-  emptyText: {
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  fileRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    marginBottom: 8,
-  },
-  fileInfo: {
+  tabItem: {
     flex: 1,
+    paddingVertical: 9,
+    borderRadius: 9,
+    alignItems: 'center',
   },
-  fileName: {
-    fontSize: 14,
+  tabText: {
+    fontSize: 13,
     fontWeight: '600',
   },
-  fileMeta: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  historyBox: {
-    borderRadius: 14,
-    borderWidth: 1,
-    overflow: 'hidden',
-    marginBottom: 16,
-  },
-  historyRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 13,
-  },
-  historyLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  historyDate: {
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  historyResult: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  footerBar: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
+  scrollContent: {
     padding: 16,
-    borderTopWidth: 1,
+    paddingBottom: 40,
   },
-  cleanButton: {
+  card: {
+    padding: 16,
+    borderRadius: 16,
+    borderWidth: 1,
+    marginBottom: 18,
+  },
+  cardTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  cardDesc: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  buttonRow: {
     flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  btnPrimary: {
+    flex: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
-    paddingVertical: 15,
-    borderRadius: 14,
   },
-  cleanButtonText: {
-    color: '#FFFFFF',
-    fontSize: 16,
+  btnPrimaryText: {
+    fontSize: 14,
     fontWeight: '700',
   },
-  modalContainer: {
+  btnSecondary: {
     flex: 1,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnSecondaryText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  demoBtn: {
+    marginTop: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    alignItems: 'center',
+  },
+  demoBtnText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  sectionHeader: {
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 10,
+  },
+  emptyBox: {
+    padding: 28,
+    borderRadius: 16,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  emptyDesc: {
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  listItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginBottom: 10,
+  },
+  itemTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 3,
+  },
+  itemSub: {
+    fontSize: 12,
+  },
+  badge: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  badgeText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  deleteActionBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  deleteActionText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  modalContainer: {
+    height: '88%',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    overflow: 'hidden',
   },
   modalHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 16,
+    padding: 18,
     borderBottomWidth: 1,
   },
   modalTitle: {
     fontSize: 19,
-    fontWeight: '700',
+    fontWeight: '800',
   },
   closeBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     justifyContent: 'center',
     alignItems: 'center',
   },
+  closeBtnText: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
   modalScroll: {
-    padding: 20,
+    padding: 18,
     paddingBottom: 40,
   },
   modalSectionLabel: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
-    letterSpacing: 0.8,
+    letterSpacing: 0.7,
     marginBottom: 8,
-    marginTop: 12,
+    marginTop: 8,
   },
-  modalCard: {
-    borderRadius: 16,
+  settingCard: {
+    borderRadius: 14,
     borderWidth: 1,
-    padding: 16,
-    marginBottom: 10,
+    padding: 14,
+    marginBottom: 14,
   },
   settingRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  settingLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    flex: 1,
-  },
   settingTitle: {
     fontSize: 15,
-    fontWeight: '600',
+    fontWeight: '700',
   },
-  settingSub: {
+  settingDesc: {
     fontSize: 12,
     marginTop: 2,
   },
-  guideItem: {
-    paddingVertical: 4,
+  manualBox: {
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: 1,
   },
-  guideStep: {
+  manualHeading: {
     fontSize: 14,
     fontWeight: '700',
+    marginTop: 8,
     marginBottom: 4,
   },
-  guideText: {
+  manualText: {
     fontSize: 13,
     lineHeight: 19,
-  },
-  guideDivider: {
-    height: 1,
-    marginVertical: 12,
-  },
-  resetCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    marginBottom: 10,
-  },
-  resetText: {
-    fontSize: 14,
-    fontWeight: '700',
+    marginBottom: 6,
   },
   devRow: {
     flexDirection: 'row',
@@ -1006,10 +1100,10 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   devLabel: {
-    fontSize: 14,
+    fontSize: 13,
   },
   devValue: {
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });
