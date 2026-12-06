@@ -30,7 +30,10 @@
       "favicon": "./favicon.png"
     },
     "extra": {
-      "projectReferenceId": "05ad96de-7211-4661-9f72-31a1fee42521"
+      "projectReferenceId": "05ad96de-7211-4661-9f72-31a1fee42521",
+      "eas": {
+        "projectId": "HIER_DEINE_EXPO_PROJECT_ID_EINFUEGEN"
+      }
     }
   }
 }

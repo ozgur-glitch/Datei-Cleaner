@@ -107,28 +107,25 @@ const normalizeModTimeMs = (modTime) => {
 };
 
 function MainApp() {
-  const [isDarkMode, setIsDarkMode] = useState(false); // Standard: Hellmodus
+  const [isDarkMode, setIsDarkMode] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isScanning, setIsScanning] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
 
-  // Persistente App-Daten
   const [stats, setStats] = useState({
     totalFreedBytes: 0,
     totalCleanedFiles: 0,
     lastScanDate: null,
   });
-  const [folders, setFolders] = useState([]); // [{ id, uri, label, isSaf, files: [...], latestFile: {...} | null, deletableBytes: number }]
+  const [folders, setFolders] = useState([]);
   const [history, setHistory] = useState([]);
 
-  // UI-Zustand
-  const [activeTab, setActiveTab] = useState('folders'); // 'folders' | 'history'
+  const [activeTab, setActiveTab] = useState('folders');
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [manualExpanded, setManualExpanded] = useState(false);
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  // Analysiert einen einzelnen Ordner und ermittelt alle Dateien sowie die aktuellste Datei
   const inspectSingleFolder = useCallback(async (folderMeta) => {
     const { id, uri, label, isSaf } = folderMeta;
     try {
@@ -159,7 +156,6 @@ function MainApp() {
         }
       }
 
-      // Nach Änderungszeit absteigend sortieren: Index 0 ist die aktuellste/neueste Datei
       fileInfos.sort((a, b) => b.modMs - a.modMs);
 
       const latestFile = fileInfos.length > 0 ? fileInfos[0] : null;
@@ -230,7 +226,6 @@ function MainApp() {
     [inspectSingleFolder, stats]
   );
 
-  // Initiales Laden aus AsyncStorage
   useEffect(() => {
     const init = async () => {
       try {
@@ -273,7 +268,6 @@ function MainApp() {
     await AsyncStorage.setItem(STORAGE_KEYS.FOLDERS, JSON.stringify(cleanMeta));
   };
 
-  // Theme umschalten & speichern
   const toggleTheme = async (value) => {
     setIsDarkMode(value);
     try {
@@ -304,7 +298,6 @@ function MainApp() {
     await AsyncStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(updatedHistory));
   };
 
-  // 1) Ordner auswählen (mehrfach nacheinander hinzufügbar)
   const addFolderViaPicker = async () => {
     if (Platform.OS === 'web') {
       Alert.alert('Web-Modus', 'Ordnerauswahl funktioniert auf Android/iOS.');
@@ -355,7 +348,6 @@ function MainApp() {
     }
   };
 
-  // Test-Ordner mit mehreren Dateien (unterschiedliche Zeitpunkte) erstellen
   const createTestFolderWithFiles = async () => {
     if (Platform.OS === 'web') {
       Alert.alert('Web-Modus', 'Im Browser nicht verfügbar.');
@@ -404,14 +396,12 @@ function MainApp() {
     }
   };
 
-  // Ordner aus der Auswahl entfernen (löscht NICHT die Dateien im Ordner)
   const removeFolderFromSelection = async (folderId) => {
     const updated = folders.filter((f) => f.id !== folderId);
     setFolders(updated);
     await persistFoldersList(updated);
   };
 
-  // 2) Alle Dateien in einem Ordner löschen – AUSSER der aktuellsten/neuesten Datei
   const cleanSingleFolderKeepLatest = async (targetFolder) => {
     const fresh = await inspectSingleFolder(targetFolder);
     if (fresh.error) {
@@ -423,7 +413,6 @@ function MainApp() {
       return { freed: 0, count: 0 };
     }
 
-    // fresh.files[0] ist die aktuellste Datei (höchste modificationTime) -> wird NICHT gelöscht
     const filesToDelete = fresh.files.slice(1);
     let freed = 0;
     let deletedCount = 0;
@@ -447,7 +436,6 @@ function MainApp() {
     return { freed, count: deletedCount };
   };
 
-  // Knopfdruck: Alle ausgewählten Ordner bereinigen (jeweils die neueste Datei behalten)
   const cleanAllSelectedFoldersKeepLatest = async () => {
     if (folders.length === 0) {
       Alert.alert('Keine Ordner', 'Bitte wähle zuerst mindestens einen Ordner aus.');
@@ -511,7 +499,6 @@ function MainApp() {
     );
   };
 
-  // Einzelnen Ordner auf Knopfdruck bereinigen (neueste Datei behalten)
   const handleCleanOneFolder = async (folder) => {
     const fresh = await inspectSingleFolder(folder);
     if (fresh.deletableCount <= 0) {
@@ -613,7 +600,6 @@ function MainApp() {
         backgroundColor={theme.bg}
       />
 
-      {/* HEADER */}
       <View style={[styles.header, { borderBottomColor: theme.border }]}>
         <View>
           <Text style={[styles.headerTitle, { color: theme.text }]}>🧹 Datei Cleaner</Text>
@@ -630,7 +616,6 @@ function MainApp() {
         </TouchableOpacity>
       </View>
 
-      {/* STATISTIK */}
       <View style={styles.statsContainer}>
         <View style={[styles.statBox, { backgroundColor: theme.card, borderColor: theme.border }]}>
           <Text style={[styles.statLabel, { color: theme.textSecondary }]}>FREIGEGEBEN GESAMT</Text>
@@ -658,7 +643,6 @@ function MainApp() {
         </View>
       </View>
 
-      {/* TABS */}
       <View style={[styles.tabBar, { backgroundColor: theme.cardAlt }]}>
         {[
           { key: 'folders', label: `📁 Ordner (${folders.length})` },
@@ -691,7 +675,6 @@ function MainApp() {
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {activeTab === 'folders' && (
           <View>
-            {/* Hauptaktionen: Ordner hinzufügen & Alle bis auf neueste löschen */}
             <View style={[styles.card, { backgroundColor: theme.card, borderColor: theme.border }]}>
               <Text style={[styles.cardTitle, { color: theme.text }]}>
                 Ordnerauswahl & Bereinigung
@@ -755,7 +738,6 @@ function MainApp() {
               </View>
             </View>
 
-            {/* Liste der ausgewählten Ordner */}
             <Text style={[styles.sectionHeader, { color: theme.text }]}>
               Ausgewählte Ordner ({folders.length})
             </Text>
@@ -911,7 +893,6 @@ function MainApp() {
         )}
       </ScrollView>
 
-      {/* EINSTELLUNGS-MODAL */}
       <Modal
         visible={settingsVisible}
         animationType="slide"
