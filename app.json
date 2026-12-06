@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "Datei Cleaner",
+    "slug": "datei-cleaner",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./icon.png",
+    "userInterfaceStyle": "automatic",
+    "owner": "ozg-cet",
+    "splash": {
+      "image": "./splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F4F7FA"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.ozgcet.dateicleaner"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./icon.png",
+        "backgroundColor": "#F4F7FA"
+      },
+      "package": "com.ozgcet.dateicleaner"
+    },
+    "web": {
+      "favicon": "./favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "05ad96de-7211-4661-9f72-31a1fee42521"
+      }
+    }
+  }
+}
