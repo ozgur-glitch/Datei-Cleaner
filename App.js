@@ -108,15 +108,31 @@ const extractFileNameOnly = (entryUri) => {
   }
 };
 
-// Liest optional ein Datum im Format YYYY-MM-DD aus dem Dateinamen als Fallback
-const extractDateMsFromFilename = (fileName) => {
-  const match = fileName.match(/(20\d{2})[-_.](\d{2})[-_.](\d{2})/);
-  if (!match) return 0;
-  const year = Number(match[1]);
-  const month = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  const dt = new Date(year, month, day, 12, 0, 0);
+// Liest optional Datum (YYYY-MM-DD) und Uhrzeit (HH-MM-SS oder HH-MM) aus dem Dateinamen
+const extractDateTimeMsFromFilename = (fileName) => {
+  const dateMatch = fileName.match(/(20\d{2})[-_.](\d{2})[-_.](\d{2})/);
+  if (!dateMatch) return 0;
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]) - 1;
+  const day = Number(dateMatch[3]);
+
+  // Sucht nach Uhrzeit nach dem Datum (z. B. _10-07-30 oder _10-07 oder 10:07)
+  const afterDate = fileName.slice((dateMatch.index || 0) + dateMatch[0].length);
+  const timeMatch = afterDate.match(/[-_T\s](\d{2})[-:.](\d{2})(?:[-:.](\d{2}))?/);
+
+  const hour = timeMatch ? Number(timeMatch[1]) : 0;
+  const minute = timeMatch ? Number(timeMatch[2]) : 0;
+  const second = timeMatch && timeMatch[3] ? Number(timeMatch[3]) : 0;
+
+  const dt = new Date(year, month, day, hour, minute, second);
   return Number.isNaN(dt.getTime()) ? 0 : dt.getTime();
+};
+
+// Extrahiert einen eventuellen Kopie-Index wie "(1)", "(2)" am Ende des Dateinamens
+const extractCopyIndex = (fileName) => {
+  const match = fileName.match(/\((\d+)\)\.[^.]+$/);
+  return match ? Number(match[1]) : 0;
 };
 
 const normalizeModTimeMs = (modTime) => {
@@ -124,11 +140,29 @@ const normalizeModTimeMs = (modTime) => {
   return modTime > 1e12 ? modTime : modTime * 1000;
 };
 
-// Ermittelt zuverlässig den Zeitstempel einer Datei (bevorzugt modificationTime, sonst Datum im Namen)
+// Ermittelt den genauesten Zeitstempel (inkl. Uhrzeit) einer Datei
 const resolveEffectiveTimestampMs = (modTime, fileName) => {
   const modMs = normalizeModTimeMs(modTime);
-  if (modMs > 0) return modMs;
-  return extractDateMsFromFilename(fileName);
+  const nameMs = extractDateTimeMsFromFilename(fileName);
+
+  // Wenn modificationTime vorhanden ist, nutzen; falls kein Zeitstempel aus modificationTime kommt, Dateinamen-Datum/Zeit nutzen
+  if (modMs > 0) {
+    // Falls modificationTime nur auf Mitternacht (00:00:00) steht und im Namen eine Uhrzeit steckt, Uhrzeit addieren
+    const d = new Date(modMs);
+    if (
+      d.getHours() === 0 &&
+      d.getMinutes() === 0 &&
+      d.getSeconds() === 0 &&
+      nameMs > 0
+    ) {
+      const nd = new Date(nameMs);
+      d.setHours(nd.getHours(), nd.getMinutes(), nd.getSeconds(), 0);
+      return d.getTime();
+    }
+    return modMs;
+  }
+
+  return nameMs;
 };
 
 function MainApp() {
@@ -160,23 +194,31 @@ function MainApp() {
         if (info.exists && !info.isDirectory) {
           const cleanFileName = extractFileNameOnly(entryUri);
           const effectiveMs = resolveEffectiveTimestampMs(info.modificationTime, cleanFileName);
+          const copyIndex = extractCopyIndex(cleanFileName);
 
           fileInfos.push({
             uri: entryUri,
             name: cleanFileName,
             size: info.size || 0,
             effectiveMs,
+            copyIndex,
           });
         }
       }
 
+      // 1. Nach Datum + Uhrzeit (effectiveMs) absteigend sortieren (spätere Uhrzeit zuerst)
+      // 2. Bei exakt gleichem Zeitstempel nach Kopie-Index ((1) vor Original) und Namen sortieren
       fileInfos.sort((a, b) => {
         if (b.effectiveMs !== a.effectiveMs) {
           return b.effectiveMs - a.effectiveMs;
         }
+        if (b.copyIndex !== a.copyIndex) {
+          return b.copyIndex - a.copyIndex;
+        }
         return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
       });
 
+      // Index 0 ist die aktuellste Datei (neuestes Datum + späteste Uhrzeit)
       const latestFile = fileInfos.length > 0 ? fileInfos[0] : null;
       const deletableFiles = fileInfos.length > 1 ? fileInfos.slice(1) : [];
       const deletableBytes = deletableFiles.reduce((sum, f) => sum + (f.size || 0), 0);
@@ -358,6 +400,7 @@ function MainApp() {
       return { freed: 0, count: 0 };
     }
 
+    // fresh.files[0] ist die Datei mit dem neuesten Datum und der spätesten Uhrzeit -> bleibt erhalten
     const filesToDelete = fresh.files.slice(1);
     let freed = 0;
     let deletedCount = 0;
@@ -804,8 +847,8 @@ function MainApp() {
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
                       • Grün (ALLES SAUBER): Tipp prüft alle Ordner neu.{'\n'}• Rot (Anzahl
-                      sichtbar): Tipp löscht ältere Dateien; die jeweils aktuellste Datei bleibt
-                      erhalten.
+                      sichtbar): Tipp löscht ältere Dateien; die Datei mit dem neuesten Datum und der
+                      spätesten Uhrzeit bleibt erhalten.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
