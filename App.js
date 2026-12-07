@@ -169,7 +169,7 @@ function MainApp() {
         }
       }
 
-      // Absteigend nach Zeitstempel sortieren; bei Gleichstand nach Dateinamen absteigend (neuestes Datum/Name zuerst)
+      // Absteigend nach Zeitstempel sortieren; bei Gleichstand nach Dateinamen absteigend
       fileInfos.sort((a, b) => {
         if (b.effectiveMs !== a.effectiveMs) {
           return b.effectiveMs - a.effectiveMs;
@@ -177,7 +177,7 @@ function MainApp() {
         return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
       });
 
-      // Index 0 ist garantiert die aktuellste/neueste Datei
+      // Index 0 ist die aktuellste/neueste Datei
       const latestFile = fileInfos.length > 0 ? fileInfos[0] : null;
       const deletableFiles = fileInfos.length > 1 ? fileInfos.slice(1) : [];
       const deletableBytes = deletableFiles.reduce((sum, f) => sum + (f.size || 0), 0);
@@ -217,7 +217,7 @@ function MainApp() {
 
       if (folderList.length === 0) {
         if (showFeedback) {
-          Alert.alert('Keine Ordner', 'Bitte füge zuerst mindestens einen Ordner hinzu.');
+          Alert.alert('Keine Ordner', 'Bitte zuerst einen Ordner hinzufügen.');
         }
         return [];
       }
@@ -234,8 +234,8 @@ function MainApp() {
           Alert.alert(
             'Prüfung abgeschlossen',
             totalToDelete > 0
-              ? `${totalToDelete} ältere Datei(en) gefunden. Tippe erneut auf den roten Kreis, um sie zu löschen.`
-              : 'Alles sauber! Es gibt keine älteren Dateien zum Löschen.'
+              ? `${totalToDelete} ältere Datei(en) gefunden.`
+              : 'Keine älteren Dateien gefunden.'
           );
         }
         return inspected;
@@ -359,7 +359,6 @@ function MainApp() {
       return { freed: 0, count: 0 };
     }
 
-    // fresh.files[0] ist die aktuellste Datei und bleibt immer erhalten
     const filesToDelete = fresh.files.slice(1);
     let freed = 0;
     let deletedCount = 0;
@@ -401,10 +400,8 @@ function MainApp() {
       }
 
       Alert.alert(
-        'Bereinigung abgeschlossen',
-        `${totalDeleted} ältere Datei(en) gelöscht (${formatBytes(
-          totalFreed
-        )} freigegeben). Die jeweils aktuellste Datei pro Ordner blieb erhalten.`
+        'Erledigt',
+        `${totalDeleted} Datei(en) gelöscht (${formatBytes(totalFreed)} frei).`
       );
     } finally {
       setIsCleaning(false);
@@ -419,10 +416,7 @@ function MainApp() {
     if (isScanning || isCleaning) return;
 
     if (folders.length === 0) {
-      Alert.alert(
-        'Keine Ordner',
-        'Bitte wähle zuerst über „+ Ordner hinzufügen“ mindestens einen Ordner aus.'
-      );
+      Alert.alert('Keine Ordner', 'Bitte zuerst einen Ordner hinzufügen.');
       return;
     }
 
@@ -435,9 +429,7 @@ function MainApp() {
 
     Alert.alert(
       `${currentDeletable} Datei(en) löschen?`,
-      `Alle ${currentDeletable} älteren Datei(en) (${formatBytes(
-        totalDeletableBytes
-      )}) werden gelöscht. Die jeweils aktuellste Datei pro Ordner bleibt erhalten.`,
+      `${formatBytes(totalDeletableBytes)} freigeben (neueste Datei bleibt).`,
       [
         { text: 'Abbrechen', style: 'cancel' },
         {
@@ -452,15 +444,13 @@ function MainApp() {
   const handleCleanOneFolder = async (folder) => {
     const fresh = await inspectSingleFolder(folder);
     if (fresh.deletableCount <= 0) {
-      Alert.alert('Bereits sauber', `In „${fresh.label}“ gibt es keine älteren Dateien.`);
+      Alert.alert('Bereits sauber', 'Keine älteren Dateien vorhanden.');
       return;
     }
 
     Alert.alert(
-      `Ordner „${fresh.label}“ bereinigen?`,
-      `${fresh.deletableCount} ältere Datei(en) werden gelöscht. „${
-        fresh.latestFile ? fresh.latestFile.name : 'Neueste Datei'
-      }“ bleibt erhalten.`,
+      `„${fresh.label}“ bereinigen?`,
+      `${fresh.deletableCount} ältere Datei(en) löschen (neueste bleibt).`,
       [
         { text: 'Abbrechen', style: 'cancel' },
         {
@@ -493,8 +483,8 @@ function MainApp() {
 
   const resetAllAppData = () => {
     Alert.alert(
-      'Alle Daten zurücksetzen?',
-      'Gespeicherte Statistiken und die Ordnerauswahl werden gelöscht.',
+      'App-Daten & Ordnerliste zurücksetzen?',
+      'Statistiken und Ordnerauswahl löschen.',
       [
         { text: 'Abbrechen', style: 'cancel' },
         {
@@ -803,28 +793,24 @@ function MainApp() {
                       1. Mehrere Ordner auswählen
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
-                      Tippe auf „+ Ordner hinzufügen“, um einen Ordner auszuwählen. Wiederhole den
-                      Vorgang für weitere Ordner – in der Liste wird jeweils der Ordnername
-                      angezeigt.
+                      Tippe auf „+ Ordner hinzufügen“, um Ordner auszuwählen. In der Liste wird
+                      jeweils der Ordnername angezeigt.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
                       2. Der große runde Status- & Lösch-Button
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
-                      • Grün umrandet (ALLES SAUBER): Es sind keine älteren Dateien vorhanden. Ein
-                      Tipp prüft alle ausgewählten Ordner erneut auf neue Dateien.{'\n'}• Rot
-                      umrandet (Anzahl sichtbar): Zeigt an, wie viele ältere Dateien gelöscht werden
-                      können. Ein Tipp startet die Bereinigung – die jeweils aktuellste Datei pro
-                      Ordner bleibt dabei immer erhalten.
+                      • Grün (ALLES SAUBER): Tipp prüft alle Ordner neu.{'\n'}• Rot (Anzahl
+                      sichtbar): Tipp löscht ältere Dateien; die jeweils aktuellste Datei bleibt
+                      erhalten.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
                       3. Lokale Datenspeicherung
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
-                      Deine ausgewählten Ordner, der Design-Modus sowie die Statistik zum
-                      freigegebenen Speicher werden dauerhaft lokal auf dem Gerät gespeichert.
+                      Ordnerauswahl, Design-Modus und Speicherstatistik bleiben lokal erhalten.
                     </Text>
                   </View>
                 )}
@@ -844,9 +830,6 @@ function MainApp() {
                     <Text style={[styles.settingTitle, { color: theme.danger }]}>
                       🗑️ App-Daten & Ordnerliste zurücksetzen
                     </Text>
-                    <Text style={[styles.settingDesc, { color: theme.textSecondary }]}>
-                      Löscht gespeicherte Statistiken und die ausgewählte Ordnerliste
-                    </Text>
                   </View>
                 </TouchableOpacity>
               </View>
@@ -860,10 +843,6 @@ function MainApp() {
                   { backgroundColor: theme.card, borderColor: theme.border },
                 ]}
               >
-                <View style={styles.devRow}>
-                  <Text style={[styles.devLabel, { color: theme.textSecondary }]}>App-Name:</Text>
-                  <Text style={[styles.devValue, { color: theme.text }]}>Datei Cleaner (v1.0.1)</Text>
-                </View>
                 <View style={styles.devRow}>
                   <Text style={[styles.devLabel, { color: theme.textSecondary }]}>Entwickler:</Text>
                   <Text style={[styles.devValue, { color: theme.text }]}>Özgür Cetin</Text>
