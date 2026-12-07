@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   Platform,
   StatusBar,
+  ImageBackground,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -169,7 +170,6 @@ function MainApp() {
         }
       }
 
-      // Absteigend nach Zeitstempel sortieren; bei Gleichstand nach Dateinamen absteigend
       fileInfos.sort((a, b) => {
         if (b.effectiveMs !== a.effectiveMs) {
           return b.effectiveMs - a.effectiveMs;
@@ -177,7 +177,6 @@ function MainApp() {
         return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
       });
 
-      // Index 0 ist die aktuellste/neueste Datei
       const latestFile = fileInfos.length > 0 ? fileInfos[0] : null;
       const deletableFiles = fileInfos.length > 1 ? fileInfos.slice(1) : [];
       const deletableBytes = deletableFiles.reduce((sum, f) => sum + (f.size || 0), 0);
@@ -234,7 +233,7 @@ function MainApp() {
           Alert.alert(
             'Prüfung abgeschlossen',
             totalToDelete > 0
-              ? `${totalToDelete} ältere Datei(en) gefunden.`
+              ? `${totalToDelete} ältere Datei${totalToDelete === 1 ? '' : 'en'} gefunden.`
               : 'Keine älteren Dateien gefunden.'
           );
         }
@@ -401,7 +400,7 @@ function MainApp() {
 
       Alert.alert(
         'Erledigt',
-        `${totalDeleted} Datei(en) gelöscht (${formatBytes(totalFreed)} frei).`
+        `${totalDeleted} Datei${totalDeleted === 1 ? '' : 'en'} gelöscht (${formatBytes(totalFreed)} frei).`
       );
     } finally {
       setIsCleaning(false);
@@ -428,8 +427,8 @@ function MainApp() {
     }
 
     Alert.alert(
-      `${currentDeletable} Datei(en) löschen?`,
-      `${formatBytes(totalDeletableBytes)} freigeben (neueste Datei bleibt).`,
+      `${currentDeletable} Datei${currentDeletable === 1 ? '' : 'en'} löschen?`,
+      `${formatBytes(totalDeletableBytes)} freigeben.`,
       [
         { text: 'Abbrechen', style: 'cancel' },
         {
@@ -450,7 +449,7 @@ function MainApp() {
 
     Alert.alert(
       `„${fresh.label}“ bereinigen?`,
-      `${fresh.deletableCount} ältere Datei(en) löschen (neueste bleibt).`,
+      `${fresh.deletableCount} ältere Datei${fresh.deletableCount === 1 ? '' : 'en'} löschen.`,
       [
         { text: 'Abbrechen', style: 'cancel' },
         {
@@ -470,7 +469,7 @@ function MainApp() {
               }
               Alert.alert(
                 'Erledigt',
-                `${res.count} Datei(en) gelöscht (${formatBytes(res.freed)} frei).`
+                `${res.count} Datei${res.count === 1 ? '' : 'en'} gelöscht (${formatBytes(res.freed)} frei).`
               );
             } finally {
               setIsCleaning(false);
@@ -519,27 +518,23 @@ function MainApp() {
   }
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
+    <SafeAreaView
+      edges={['bottom', 'left', 'right']}
+      style={[styles.container, { backgroundColor: theme.bg }]}
+    >
       <StatusBar
-        barStyle={isDarkMode ? 'light-content' : 'dark-content'}
-        backgroundColor={theme.bg}
+        translucent
+        backgroundColor="transparent"
+        barStyle="light-content"
       />
 
-      {/* HEADER */}
-      <View style={[styles.header, { borderBottomColor: theme.border }]}>
-        <View>
-          <Text style={[styles.headerTitle, { color: theme.text }]}>🧹 Datei Cleaner</Text>
-          <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>
-            Ordner bereinigen • Neueste Datei bleibt
-          </Text>
-        </View>
-        <TouchableOpacity
-          style={[styles.settingsBtn, { backgroundColor: theme.card, borderColor: theme.border }]}
-          onPress={() => setSettingsVisible(true)}
-          accessibilityLabel="Einstellungen öffnen"
-        >
-          <Text style={styles.settingsIcon}>⚙️</Text>
-        </TouchableOpacity>
+      {/* VOLLFLÄCHIGES PANORAMA-HEADER-BILD (./header.png) OHNE TEXTE IM HEADER */}
+      <View style={styles.headerContainer}>
+        <ImageBackground
+          source={require('./header.png')}
+          style={styles.headerImage}
+          resizeMode="cover"
+        />
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
@@ -620,11 +615,18 @@ function MainApp() {
           <Text style={styles.addFolderBtnText}>+ Ordner hinzufügen</Text>
         </TouchableOpacity>
 
-        {/* SCHRIFTZUG AUSGEWÄHLTE ORDNER */}
+        {/* ZAHNRAD NEBEN AUSGEWÄHLTE ORDNER */}
         <View style={styles.listHeaderRow}>
           <Text style={[styles.sectionHeader, { color: theme.text }]}>
             Ausgewählte Ordner ({folders.length})
           </Text>
+          <TouchableOpacity
+            style={[styles.settingsBtn, { backgroundColor: theme.card, borderColor: theme.border }]}
+            onPress={() => setSettingsVisible(true)}
+            accessibilityLabel="Einstellungen öffnen"
+          >
+            <Text style={styles.settingsIcon}>⚙️</Text>
+          </TouchableOpacity>
         </View>
 
         {folders.length === 0 ? (
@@ -659,7 +661,7 @@ function MainApp() {
                   <Text style={[styles.folderMeta, { color: theme.textSecondary }]}>
                     {folder.error
                       ? folder.error
-                      : `${folder.files.length} Datei(en) gesamt • ${
+                      : `${folder.files.length} Datei${folder.files.length === 1 ? '' : 'en'} gesamt • ${
                           folder.deletableCount
                         } löschbar (${formatBytes(folder.deletableBytes)})`}
                   </Text>
@@ -879,33 +881,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
+  headerContainer: {
+    width: '100%',
+    height: 112,
+    overflow: 'hidden',
+    backgroundColor: '#0B4F9C',
   },
-  headerTitle: {
-    fontSize: 22,
-    fontWeight: '800',
-    letterSpacing: -0.3,
-  },
-  headerSubtitle: {
-    fontSize: 13,
-    marginTop: 2,
-  },
-  settingsBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    borderWidth: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  settingsIcon: {
-    fontSize: 20,
+  headerImage: {
+    width: '100%',
+    height: '100%',
   },
   scrollContent: {
     padding: 16,
@@ -980,6 +964,7 @@ const styles = StyleSheet.create({
   },
   listHeaderRow: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 12,
     paddingHorizontal: 2,
@@ -988,6 +973,17 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
     letterSpacing: 0.1,
+  },
+  settingsBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    borderWidth: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  settingsIcon: {
+    fontSize: 18,
   },
   emptyBox: {
     padding: 28,
