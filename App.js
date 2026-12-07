@@ -176,30 +176,47 @@ const matchesExtensionFilter = (fileName, allowedExtensions) => {
   return allowedExtensions.some((ext) => lowerName.endsWith(ext));
 };
 
-// Baut aus einer Document-URI ggf. eine Tree-URI, falls SAF das für readDirectoryAsync erwartet
-const buildCandidateDirUris = (rootTreeUri, entryUri) => {
+// Erzeugt saubere SAF-URIs ohne doppeltes /tree/ für Haupt- und Unterordner
+const buildCandidateDirUris = (entryUri) => {
   const candidates = [entryUri];
   try {
     const docMarker = '/document/';
     const treeMarker = '/tree/';
     const docIdx = entryUri.indexOf(docMarker);
-    const treeIdx = rootTreeUri.indexOf(treeMarker);
+    const treeIdx = entryUri.indexOf(treeMarker);
 
     if (docIdx !== -1 && treeIdx !== -1) {
-      const prefix = entryUri.slice(0, docIdx);
+      // Basis-Authority: z.B. "content://com.android.externalstorage.documents"
+      const authorityPrefix = entryUri.slice(0, treeIdx);
       const docPart = decodeURIComponent(entryUri.slice(docIdx + docMarker.length));
-      const rootTreePart = decodeURIComponent(
-        rootTreeUri.slice(treeIdx + treeMarker.length).split('/')[0]
-      );
-      const altUri = `${prefix}/tree/${encodeURIComponent(rootTreePart)}/document/${encodeURIComponent(docPart)}`;
-      if (!candidates.includes(altUri)) {
-        candidates.push(altUri);
+
+      // Variante 2: Direkt als eigener Tree-URI (funktioniert zuverlässig auf Samsung/Android)
+      const pureTreeUri = `${authorityPrefix}/tree/${encodeURIComponent(docPart)}`;
+      if (!candidates.includes(pureTreeUri)) {
+        candidates.push(pureTreeUri);
+      }
+
+      // Variante 3: Tree + Document identisch auf den Unterordner gesetzt
+      const matchingTreeDocUri = `${authorityPrefix}/tree/${encodeURIComponent(docPart)}/document/${encodeURIComponent(docPart)}`;
+      if (!candidates.includes(matchingTreeDocUri)) {
+        candidates.push(matchingTreeDocUri);
       }
     }
   } catch (e) {
-    // Fallback ignorieren
+    // Ignorieren
   }
   return candidates;
+};
+
+// Prüft, ob ein Eintrag sicher ein Ordner ist (und NIEMALS als Datei behandelt werden darf)
+const isEntryDirectory = (info, cleanName) => {
+  if (info && info.isDirectory === true) return true;
+  // Auf Android SAF haben Ordner oft size === 0 oder undefined und keine Dateiendung (z.B. "Uniformbestellungen")
+  const hasFileExtension = /\.[a-zA-Z0-9]{1,8}$/.test(cleanName);
+  if (!hasFileExtension && (!info || !info.size || info.size === 0)) {
+    return true;
+  }
+  return false;
 };
 
 function MainApp() {
@@ -224,40 +241,61 @@ function MainApp() {
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  // Liest ein Verzeichnis über mögliche SAF-URI-Varianten aus
-  const readDirWithCandidates = async (rootTreeUri, targetUri) => {
-    const candidates = buildCandidateDirUris(rootTreeUri, targetUri);
+  const readDirWithCandidates = async (targetUri) => {
+    const candidates = buildCandidateDirUris(targetUri);
     for (const uri of candidates) {
       try {
         const res = await FileSystem.StorageAccessFramework.readDirectoryAsync(uri);
         if (Array.isArray(res)) {
-          return { entries: res, resolvedUri: uri };
+          return res;
         }
       } catch (e) {
-        // Nächsten Kandidaten testen
+        // Nächsten Kandidaten probieren
       }
     }
-    return { entries: null, resolvedUri: targetUri };
+    return null;
   };
 
-  // Sammelt rekursiv Dateien aus einem SAF-Verzeichnis (inklusive Unterordner)
-  const collectFilesRecursively = useCallback(
+  // Sortiert die Dateien eines einzelnen Verzeichnisses und trennt "behalten" (Index 0) von "löschbar" (Rest)
+  const evaluateDirectoryFiles = (filesInDir) => {
+    if (!filesInDir || filesInDir.length === 0) {
+      return { latest: null, deletable: [] };
+    }
+    const sorted = [...filesInDir].sort((a, b) => {
+      if (b.effectiveMs !== a.effectiveMs) {
+        return b.effectiveMs - a.effectiveMs;
+      }
+      if (b.copyIndex !== a.copyIndex) {
+        return b.copyIndex - a.copyIndex;
+      }
+      return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
+    });
+    return {
+      latest: sorted[0],
+      deletable: sorted.length > 1 ? sorted.slice(1) : [],
+    };
+  };
+
+  // Durchsucht ein Verzeichnis und optional alle Unterordner; wertet jeden Ordner einzeln aus
+  const scanDirectoryTree = useCallback(
     async (
-      rootTreeUri,
       dirUri,
       includeSubfolders,
       allowedExtensions,
-      outFiles,
-      visitedUris = new Set()
+      accumulator,
+      visited = new Set()
     ) => {
-      if (visitedUris.has(dirUri)) return;
-      visitedUris.add(dirUri);
+      if (visited.has(dirUri)) return;
+      visited.add(dirUri);
 
-      const { entries } = await readDirWithCandidates(rootTreeUri, dirUri);
+      const entries = await readDirWithCandidates(dirUri);
       if (!entries) return;
 
+      const directFiles = [];
+      const subDirUris = [];
+
       for (const entryUri of entries) {
-        if (visitedUris.has(entryUri)) continue;
+        if (visited.has(entryUri)) continue;
 
         let info = null;
         try {
@@ -266,26 +304,14 @@ function MainApp() {
           info = null;
         }
 
+        if (info && info.exists === false) continue;
+
         const cleanName = extractFileNameOnly(entryUri);
 
-        // Wenn Unterordner aktiv sind: zuerst prüfen, ob sich der Eintrag als Unterordner öffnen lässt
-        if (includeSubfolders) {
-          const subResult = await readDirWithCandidates(rootTreeUri, entryUri);
-          if (Array.isArray(subResult.entries)) {
-            await collectFilesRecursively(
-              rootTreeUri,
-              subResult.resolvedUri,
-              includeSubfolders,
-              allowedExtensions,
-              outFiles,
-              visitedUris
-            );
-            continue;
-          }
+        if (isEntryDirectory(info, cleanName)) {
+          subDirUris.push(entryUri);
+          continue;
         }
-
-        if (info && info.exists === false) continue;
-        if (info && info.isDirectory === true) continue;
 
         if (!matchesExtensionFilter(cleanName, allowedExtensions)) {
           continue;
@@ -297,13 +323,36 @@ function MainApp() {
         );
         const copyIndex = extractCopyIndex(cleanName);
 
-        outFiles.push({
+        directFiles.push({
           uri: entryUri,
           name: cleanName,
           size: (info && info.size) || 0,
           effectiveMs,
           copyIndex,
         });
+      }
+
+      // Dateien direkt in diesem Verzeichnis auswerten (neueste behalten, ältere löschen)
+      if (directFiles.length > 0) {
+        const { latest, deletable } = evaluateDirectoryFiles(directFiles);
+        accumulator.allFiles.push(...directFiles);
+        if (latest) {
+          accumulator.keptFiles.push(latest);
+        }
+        accumulator.deletableFiles.push(...deletable);
+      }
+
+      // Falls aktiviert, alle gefundenen Unterordner rekursiv durchsuchen
+      if (includeSubfolders && subDirUris.length > 0) {
+        for (const subUri of subDirUris) {
+          await scanDirectoryTree(
+            subUri,
+            includeSubfolders,
+            allowedExtensions,
+            accumulator,
+            visited
+          );
+        }
       }
     },
     []
@@ -322,28 +371,22 @@ function MainApp() {
       const pureName = extractFolderNameOnly(uri);
 
       try {
-        const fileInfos = [];
-        await collectFilesRecursively(
-          uri,
-          uri,
-          includeSubfolders,
-          allowedExtensions,
-          fileInfos
+        const accumulator = {
+          allFiles: [],
+          keptFiles: [],
+          deletableFiles: [],
+        };
+
+        await scanDirectoryTree(uri, includeSubfolders, allowedExtensions, accumulator);
+
+        // Für die Anzeige in der Karte die neueste behaltene Datei ermitteln
+        accumulator.keptFiles.sort((a, b) => b.effectiveMs - a.effectiveMs);
+        const latestFile =
+          accumulator.keptFiles.length > 0 ? accumulator.keptFiles[0] : null;
+        const deletableBytes = accumulator.deletableFiles.reduce(
+          (sum, f) => sum + (f.size || 0),
+          0
         );
-
-        fileInfos.sort((a, b) => {
-          if (b.effectiveMs !== a.effectiveMs) {
-            return b.effectiveMs - a.effectiveMs;
-          }
-          if (b.copyIndex !== a.copyIndex) {
-            return b.copyIndex - a.copyIndex;
-          }
-          return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
-        });
-
-        const latestFile = fileInfos.length > 0 ? fileInfos[0] : null;
-        const deletableFiles = fileInfos.length > 1 ? fileInfos.slice(1) : [];
-        const deletableBytes = deletableFiles.reduce((sum, f) => sum + (f.size || 0), 0);
 
         return {
           id,
@@ -351,9 +394,11 @@ function MainApp() {
           label: pureName,
           includeSubfolders,
           extensionsFilter,
-          files: fileInfos,
+          files: accumulator.allFiles,
+          deletableFiles: accumulator.deletableFiles,
           latestFile,
-          deletableCount: deletableFiles.length,
+          keptCount: accumulator.keptFiles.length,
+          deletableCount: accumulator.deletableFiles.length,
           deletableBytes,
           error: null,
         };
@@ -365,14 +410,16 @@ function MainApp() {
           includeSubfolders,
           extensionsFilter,
           files: [],
+          deletableFiles: [],
           latestFile: null,
+          keptCount: 0,
           deletableCount: 0,
           deletableBytes: 0,
           error: 'Ordner nicht zugänglich',
         };
       }
     },
-    [collectFilesRecursively]
+    [scanDirectoryTree]
   );
 
   const refreshAllFolders = useCallback(
@@ -588,11 +635,11 @@ function MainApp() {
 
   const cleanSingleFolderKeepLatest = async (targetFolder, onStepProgress) => {
     const fresh = await inspectSingleFolder(targetFolder);
-    if (fresh.error || fresh.files.length <= 1) {
+    if (fresh.error || !fresh.deletableFiles || fresh.deletableFiles.length === 0) {
       return { freed: 0, count: 0 };
     }
 
-    const filesToDelete = fresh.files.slice(1);
+    const filesToDelete = fresh.deletableFiles;
     let freed = 0;
     let deletedCount = 0;
 
@@ -617,7 +664,7 @@ function MainApp() {
 
   const executeCleanAllFolders = async () => {
     const plannedTotal = folders.reduce(
-      (sum, f) => sum + Math.max(0, (f.deletableCount || 0)),
+      (sum, f) => sum + Math.max(0, f.deletableCount || 0),
       0
     );
 
@@ -824,9 +871,7 @@ function MainApp() {
                     color={hasFilesToDelete ? theme.danger : theme.success}
                   />
                   <Text style={[styles.circleProgressText, { color: theme.text, marginTop: 8 }]}>
-                    {isCleaning
-                      ? progressText || 'Lösche...'
-                      : 'Prüfe...'}
+                    {isCleaning ? progressText || 'Lösche...' : 'Prüfe...'}
                   </Text>
                 </>
               ) : hasFilesToDelete ? (
@@ -971,7 +1016,9 @@ function MainApp() {
                     ]}
                   >
                     <Text style={[styles.latestLabel, { color: theme.success }]}>
-                      ★ Aktuellste Datei (bleibt erhalten):
+                      {folder.keptCount > 1
+                        ? `★ Aktuellste Dateien (${folder.keptCount} bleiben erhalten), z. B.:`
+                        : '★ Aktuellste Datei (bleibt erhalten):'}
                     </Text>
                     <Text style={[styles.latestName, { color: theme.text }]} numberOfLines={1}>
                       {folder.latestFile.name} ({formatBytes(folder.latestFile.size)})
@@ -1172,8 +1219,8 @@ function MainApp() {
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
                       • Grün (ALLES SAUBER): Tipp prüft alle Ordner neu.{'\n'}• Rot (Anzahl
-                      sichtbar): Tipp löscht ältere Dateien mit Fortschrittsanzeige; die Datei mit
-                      dem neuesten Datum und der spätesten Uhrzeit bleibt erhalten.
+                      sichtbar): Tipp löscht ältere Dateien mit Fortschrittsanzeige; pro Ordner
+                      bleibt die Datei mit dem neuesten Datum und der spätesten Uhrzeit erhalten.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
