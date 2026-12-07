@@ -176,35 +176,6 @@ const matchesExtensionFilter = (fileName, allowedExtensions) => {
   return allowedExtensions.some((ext) => lowerName.endsWith(ext));
 };
 
-// Liefert immer zuerst die unveränderte URI und danach ggf. alternative SAF-Varianten
-const buildCandidateDirUris = (entryUri) => {
-  const candidates = [entryUri];
-  try {
-    const docMarker = '/document/';
-    const treeMarker = '/tree/';
-    const docIdx = entryUri.indexOf(docMarker);
-    const treeIdx = entryUri.indexOf(treeMarker);
-
-    if (docIdx !== -1 && treeIdx !== -1) {
-      const authorityPrefix = entryUri.slice(0, treeIdx);
-      const docPart = decodeURIComponent(entryUri.slice(docIdx + docMarker.length));
-
-      const pureTreeUri = `${authorityPrefix}/tree/${encodeURIComponent(docPart)}`;
-      if (!candidates.includes(pureTreeUri)) {
-        candidates.push(pureTreeUri);
-      }
-
-      const matchingTreeDocUri = `${authorityPrefix}/tree/${encodeURIComponent(docPart)}/document/${encodeURIComponent(docPart)}`;
-      if (!candidates.includes(matchingTreeDocUri)) {
-        candidates.push(matchingTreeDocUri);
-      }
-    }
-  } catch (e) {
-    // Ignorieren
-  }
-  return candidates;
-};
-
 function MainApp() {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -222,92 +193,25 @@ function MainApp() {
   const [manualExpanded, setManualExpanded] = useState(false);
 
   const [activeFolderOptionsId, setActiveFolderOptionsId] = useState(null);
-  const [draftIncludeSubfolders, setDraftIncludeSubfolders] = useState(true);
   const [draftExtensionsText, setDraftExtensionsText] = useState('');
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  // Liest ein SAF-Verzeichnis aus; gibt { entries, error } zurück
-  const readDirSafely = async (targetUri) => {
-    const candidates = buildCandidateDirUris(targetUri);
-    let lastError = null;
+  // Liest nur Dateien direkt im ausgewählten Ordner (ohne Unterordner)
+  const inspectSingleFolder = useCallback(async (folderMeta) => {
+    const { id, uri } = folderMeta;
+    const extensionsFilter =
+      typeof folderMeta.extensionsFilter === 'string'
+        ? folderMeta.extensionsFilter
+        : '';
+    const allowedExtensions = parseExtensionsFilter(extensionsFilter);
+    const pureName = extractFolderNameOnly(uri);
 
-    for (const uri of candidates) {
-      try {
-        const res = await FileSystem.StorageAccessFramework.readDirectoryAsync(uri);
-        if (Array.isArray(res)) {
-          return { entries: res, error: null };
-        }
-      } catch (e) {
-        lastError = e;
-      }
-    }
-
-    return {
-      entries: null,
-      error: lastError ? String(lastError.message || lastError) : 'Verzeichnis nicht lesbar',
-    };
-  };
-
-  // Prüft, ob ein SAF-Eintrag ein Unterordner ist
-  const tryOpenAsSubfolder = async (entryUri, info) => {
-    if (info && info.isDirectory === true) {
-      const check = await readDirSafely(entryUri);
-      return Array.isArray(check.entries);
-    }
-    const cleanName = extractFileNameOnly(entryUri);
-    const hasExtension = /\.[a-zA-Z0-9]{1,8}$/.test(cleanName);
-    if (!hasExtension) {
-      const check = await readDirSafely(entryUri);
-      return Array.isArray(check.entries);
-    }
-    return false;
-  };
-
-  const evaluateDirectoryFiles = (filesInDir) => {
-    if (!filesInDir || filesInDir.length === 0) {
-      return { latest: null, deletable: [] };
-    }
-    const sorted = [...filesInDir].sort((a, b) => {
-      if (b.effectiveMs !== a.effectiveMs) {
-        return b.effectiveMs - a.effectiveMs;
-      }
-      if (b.copyIndex !== a.copyIndex) {
-        return b.copyIndex - a.copyIndex;
-      }
-      return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
-    });
-    return {
-      latest: sorted[0],
-      deletable: sorted.length > 1 ? sorted.slice(1) : [],
-    };
-  };
-
-  const scanDirectoryTree = useCallback(
-    async (
-      dirUri,
-      includeSubfolders,
-      allowedExtensions,
-      accumulator,
-      visited = new Set()
-    ) => {
-      if (visited.has(dirUri)) return;
-      visited.add(dirUri);
-
-      const { entries, error } = await readDirSafely(dirUri);
-      if (!entries) {
-        if (accumulator.allFiles.length === 0 && !accumulator.lastError) {
-          accumulator.lastError = error || 'Ordner nicht zugänglich';
-        }
-        return;
-      }
-
-      const directFiles = [];
-      const subDirUris = [];
+    try {
+      const entries = await FileSystem.StorageAccessFramework.readDirectoryAsync(uri);
+      const fileInfos = [];
 
       for (const entryUri of entries) {
-        if (visited.has(entryUri)) continue;
-
         let info = null;
         try {
           info = await FileSystem.getInfoAsync(entryUri);
@@ -316,12 +220,7 @@ function MainApp() {
         }
 
         if (info && info.exists === false) continue;
-
-        const isSubDir = await tryOpenAsSubfolder(entryUri, info);
-        if (isSubDir) {
-          subDirUris.push(entryUri);
-          continue;
-        }
+        if (info && info.isDirectory === true) continue;
 
         const cleanName = extractFileNameOnly(entryUri);
         if (!matchesExtensionFilter(cleanName, allowedExtensions)) {
@@ -334,7 +233,7 @@ function MainApp() {
         );
         const copyIndex = extractCopyIndex(cleanName);
 
-        directFiles.push({
+        fileInfos.push({
           uri: entryUri,
           name: cleanName,
           size: (info && info.size) || 0,
@@ -343,96 +242,45 @@ function MainApp() {
         });
       }
 
-      if (directFiles.length > 0) {
-        const { latest, deletable } = evaluateDirectoryFiles(directFiles);
-        accumulator.allFiles.push(...directFiles);
-        if (latest) {
-          accumulator.keptFiles.push(latest);
+      fileInfos.sort((a, b) => {
+        if (b.effectiveMs !== a.effectiveMs) {
+          return b.effectiveMs - a.effectiveMs;
         }
-        accumulator.deletableFiles.push(...deletable);
-      }
-
-      if (includeSubfolders && subDirUris.length > 0) {
-        for (const subUri of subDirUris) {
-          await scanDirectoryTree(
-            subUri,
-            includeSubfolders,
-            allowedExtensions,
-            accumulator,
-            visited
-          );
+        if (b.copyIndex !== a.copyIndex) {
+          return b.copyIndex - a.copyIndex;
         }
-      }
-    },
-    []
-  );
+        return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
+      });
 
-  const inspectSingleFolder = useCallback(
-    async (folderMeta) => {
-      const { id, uri } = folderMeta;
-      const includeSubfolders =
-        folderMeta.includeSubfolders === undefined ? true : Boolean(folderMeta.includeSubfolders);
-      const extensionsFilter =
-        typeof folderMeta.extensionsFilter === 'string'
-          ? folderMeta.extensionsFilter
-          : '';
-      const allowedExtensions = parseExtensionsFilter(extensionsFilter);
-      const pureName = extractFolderNameOnly(uri);
+      const latestFile = fileInfos.length > 0 ? fileInfos[0] : null;
+      const deletableFiles = fileInfos.length > 1 ? fileInfos.slice(1) : [];
+      const deletableBytes = deletableFiles.reduce((sum, f) => sum + (f.size || 0), 0);
 
-      try {
-        const accumulator = {
-          allFiles: [],
-          keptFiles: [],
-          deletableFiles: [],
-          lastError: null,
-        };
-
-        await scanDirectoryTree(uri, includeSubfolders, allowedExtensions, accumulator);
-
-        accumulator.keptFiles.sort((a, b) => b.effectiveMs - a.effectiveMs);
-        const latestFile =
-          accumulator.keptFiles.length > 0 ? accumulator.keptFiles[0] : null;
-        const deletableBytes = accumulator.deletableFiles.reduce(
-          (sum, f) => sum + (f.size || 0),
-          0
-        );
-
-        return {
-          id,
-          uri,
-          label: pureName,
-          includeSubfolders,
-          extensionsFilter,
-          files: accumulator.allFiles,
-          deletableFiles: accumulator.deletableFiles,
-          latestFile,
-          keptCount: accumulator.keptFiles.length,
-          deletableCount: accumulator.deletableFiles.length,
-          deletableBytes,
-          error:
-            accumulator.allFiles.length === 0 && accumulator.lastError
-              ? accumulator.lastError
-              : null,
-        };
-      } catch (err) {
-        return {
-          id,
-          uri,
-          label: pureName,
-          includeSubfolders,
-          extensionsFilter,
-          files: [],
-          deletableFiles: [],
-          latestFile: null,
-          keptCount: 0,
-          deletableCount: 0,
-          deletableBytes: 0,
-          error: 'Ordner nicht zugänglich',
-        };
-      }
-    },
-    [scanDirectoryTree]
-  );
+      return {
+        id,
+        uri,
+        label: pureName,
+        extensionsFilter,
+        files: fileInfos,
+        latestFile,
+        deletableCount: deletableFiles.length,
+        deletableBytes,
+        error: null,
+      };
+    } catch (err) {
+      return {
+        id,
+        uri,
+        label: pureName,
+        extensionsFilter,
+        files: [],
+        latestFile: null,
+        deletableCount: 0,
+        deletableBytes: 0,
+        error: 'Ordner nicht zugänglich',
+      };
+    }
+  }, []);
 
   const refreshAllFolders = useCallback(
     async (folderList, showFeedback = false) => {
@@ -489,13 +337,7 @@ function MainApp() {
         const parsedFolders = savedFolders !== null ? JSON.parse(savedFolders) : [];
         if (parsedFolders.length > 0 && Platform.OS !== 'web') {
           const inspected = await Promise.all(
-            parsedFolders.map((f) =>
-              inspectSingleFolder({
-                ...f,
-                includeSubfolders:
-                  f.includeSubfolders === undefined ? true : Boolean(f.includeSubfolders),
-              })
-            )
+            parsedFolders.map((f) => inspectSingleFolder(f))
           );
           setFolders(inspected);
         } else {
@@ -503,8 +345,6 @@ function MainApp() {
             parsedFolders.map((f) => ({
               ...f,
               label: extractFolderNameOnly(f.uri),
-              includeSubfolders:
-                f.includeSubfolders === undefined ? true : Boolean(f.includeSubfolders),
               extensionsFilter: f.extensionsFilter || '',
             }))
           );
@@ -523,8 +363,6 @@ function MainApp() {
       id: item.id,
       uri: item.uri,
       label: extractFolderNameOnly(item.uri),
-      includeSubfolders:
-        item.includeSubfolders === undefined ? true : Boolean(item.includeSubfolders),
       extensionsFilter: item.extensionsFilter || '',
     }));
     await AsyncStorage.setItem(STORAGE_KEYS.FOLDERS, JSON.stringify(cleanMeta));
@@ -550,9 +388,6 @@ function MainApp() {
 
   const openFolderOptions = (folder) => {
     setActiveFolderOptionsId(folder.id);
-    setDraftIncludeSubfolders(
-      folder.includeSubfolders === undefined ? true : Boolean(folder.includeSubfolders)
-    );
     setDraftExtensionsText(folder.extensionsFilter || '');
   };
 
@@ -574,7 +409,6 @@ function MainApp() {
       f.id === activeFolderOptionsId
         ? {
             ...f,
-            includeSubfolders: draftIncludeSubfolders,
             extensionsFilter: normalizedFilter,
           }
         : f
@@ -626,7 +460,6 @@ function MainApp() {
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         uri: selectedUri,
         label: extractFolderNameOnly(selectedUri),
-        includeSubfolders: true,
         extensionsFilter: '',
       };
 
@@ -647,11 +480,11 @@ function MainApp() {
 
   const cleanSingleFolderKeepLatest = async (targetFolder, onStepProgress) => {
     const fresh = await inspectSingleFolder(targetFolder);
-    if (fresh.error || !fresh.deletableFiles || fresh.deletableFiles.length === 0) {
+    if (fresh.error || fresh.files.length <= 1) {
       return { freed: 0, count: 0 };
     }
 
-    const filesToDelete = fresh.deletableFiles;
+    const filesToDelete = fresh.files.slice(1);
     let freed = 0;
     let deletedCount = 0;
 
@@ -973,20 +806,20 @@ function MainApp() {
                     <Text style={[styles.folderTitle, { color: theme.text }]} numberOfLines={1}>
                       📁 {folder.label}
                     </Text>
-                    <Text style={[styles.folderMeta, { color: theme.textSecondary }]}>
+                    <Text
+                      style={[styles.folderMeta, { color: theme.textSecondary }]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.85}
+                    >
                       {folder.error
-                        ? `Zugriffshinweis: ${folder.error}`
+                        ? folder.error
                         : `${folder.files.length} Datei${folder.files.length === 1 ? '' : 'en'} gesamt • ${
                             folder.deletableCount
                           } löschbar (${formatBytes(folder.deletableBytes)})`}
                     </Text>
 
                     <View style={styles.badgesRow}>
-                      <View style={[styles.badge, { backgroundColor: theme.cardAlt }]}>
-                        <Text style={[styles.badgeText, { color: theme.textSecondary }]}>
-                          {folder.includeSubfolders ? 'Mit Unterordnern' : 'Nur Hauptordner'}
-                        </Text>
-                      </View>
                       <View style={[styles.badge, { backgroundColor: theme.primaryLight }]}>
                         <Text style={[styles.badgeText, { color: theme.primary }]}>
                           {activeExtList.length > 0
@@ -1014,7 +847,7 @@ function MainApp() {
                       onPress={() => openFolderOptions(folder)}
                     >
                       <Text style={[styles.filterChipText, { color: theme.primary }]}>
-                        Filter & Ordner
+                        Dateifilter
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -1028,9 +861,7 @@ function MainApp() {
                     ]}
                   >
                     <Text style={[styles.latestLabel, { color: theme.success }]}>
-                      {folder.keptCount > 1
-                        ? `★ Aktuellste Dateien (${folder.keptCount} bleiben erhalten), z. B.:`
-                        : '★ Aktuellste Datei (bleibt erhalten):'}
+                      ★ Aktuellste Datei (bleibt erhalten):
                     </Text>
                     <Text style={[styles.latestName, { color: theme.text }]} numberOfLines={1}>
                       {folder.latestFile.name} ({formatBytes(folder.latestFile.size)})
@@ -1078,30 +909,10 @@ function MainApp() {
             ]}
           >
             <Text style={[styles.optionsTitle, { color: theme.text }]}>
-              Ordner-Einstellungen
+              Dateityp-Filter
             </Text>
 
-            <View style={styles.optionSwitchRow}>
-              <View style={{ flex: 1, paddingRight: 10 }}>
-                <Text style={[styles.settingTitle, { color: theme.text }]}>
-                  Unterordner einbeziehen
-                </Text>
-                <Text style={[styles.settingDesc, { color: theme.textSecondary }]}>
-                  Prüft auch Dateien in Unterordnern.
-                </Text>
-              </View>
-              <Switch
-                value={draftIncludeSubfolders}
-                onValueChange={setDraftIncludeSubfolders}
-                trackColor={{ false: '#CBD5E1', true: theme.primary }}
-                thumbColor={'#FFFFFF'}
-              />
-            </View>
-
-            <View style={{ marginTop: 16 }}>
-              <Text style={[styles.settingTitle, { color: theme.text, marginBottom: 4 }]}>
-                Dateityp-Filter (Endungen)
-              </Text>
+            <View>
               <Text style={[styles.settingDesc, { color: theme.textSecondary, marginBottom: 8 }]}>
                 Kommagetrennt angeben (z. B. .json, .zip, .bak) oder leer lassen für alle Dateien.
               </Text>
@@ -1221,9 +1032,8 @@ function MainApp() {
                       1. Mehrere Ordner auswählen
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
-                      Tippe auf „+ Ordner hinzufügen“, um Ordner auszuwählen. Über „Filter &
-                      Ordner“ kannst du Unterordner einbeziehen und Dateitypen wie .json, .zip oder
-                      .bak festlegen.
+                      Tippe auf „+ Ordner hinzufügen“, um Ordner direkt auszuwählen. Über
+                      „Dateifilter“ kannst du Endungen wie .json, .zip oder .bak festlegen.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
@@ -1231,8 +1041,8 @@ function MainApp() {
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
                       • Grün (ALLES SAUBER): Tipp prüft alle Ordner neu.{'\n'}• Rot (Anzahl
-                      sichtbar): Tipp löscht ältere Dateien mit Fortschrittsanzeige; pro Ordner
-                      bleibt die Datei mit dem neuesten Datum und der spätesten Uhrzeit erhalten.
+                      sichtbar): Tipp löscht ältere Dateien mit Fortschrittsanzeige; die Datei mit
+                      dem neuesten Datum und der spätesten Uhrzeit bleibt erhalten.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
@@ -1450,7 +1260,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   folderMeta: {
-    fontSize: 12,
+    fontSize: 11.5,
     marginTop: 3,
   },
   badgesRow: {
@@ -1540,11 +1350,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '800',
     marginBottom: 14,
-  },
-  optionSwitchRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
   },
   extInput: {
     borderWidth: 1,
