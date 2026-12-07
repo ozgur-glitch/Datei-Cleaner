@@ -65,13 +65,10 @@ const formatBytes = (bytes, decimals = 2) => {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 };
 
-const formatDate = (isoStringOrSec) => {
+const formatDate = (msTimestamp) => {
   try {
-    if (!isoStringOrSec) return '–';
-    const d =
-      typeof isoStringOrSec === 'number'
-        ? new Date(isoStringOrSec > 1e12 ? isoStringOrSec : isoStringOrSec * 1000)
-        : new Date(isoStringOrSec);
+    if (!msTimestamp || msTimestamp <= 0) return '–';
+    const d = new Date(msTimestamp);
     if (Number.isNaN(d.getTime())) return '–';
     return d.toLocaleDateString('de-DE', {
       day: '2-digit',
@@ -85,7 +82,7 @@ const formatDate = (isoStringOrSec) => {
   }
 };
 
-// Extrahiert ausschließlich den reinen Ordnernamen ohne übergeordnete Pfade (z. B. nur "Screenshots")
+// Extrahiert ausschließlich den reinen Ordnernamen ohne übergeordnete Pfade
 const extractFolderNameOnly = (uri) => {
   try {
     const decoded = decodeURIComponent(uri);
@@ -98,9 +95,39 @@ const extractFolderNameOnly = (uri) => {
   }
 };
 
+// Extrahiert den reinen Dateinamen ohne Pfad
+const extractFileNameOnly = (entryUri) => {
+  try {
+    const decoded = decodeURIComponent(entryUri);
+    const afterColon = decoded.includes(':') ? decoded.split(':').pop() : decoded;
+    const segments = afterColon.split('/').filter(Boolean);
+    return segments.length > 0 ? segments[segments.length - 1] : 'Datei';
+  } catch (e) {
+    return 'Datei';
+  }
+};
+
+// Liest optional ein Datum im Format YYYY-MM-DD aus dem Dateinamen als Fallback
+const extractDateMsFromFilename = (fileName) => {
+  const match = fileName.match(/(20\d{2})[-_.](\d{2})[-_.](\d{2})/);
+  if (!match) return 0;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const dt = new Date(year, month, day, 12, 0, 0);
+  return Number.isNaN(dt.getTime()) ? 0 : dt.getTime();
+};
+
 const normalizeModTimeMs = (modTime) => {
-  if (!modTime) return 0;
+  if (!modTime || typeof modTime !== 'number' || modTime <= 0) return 0;
   return modTime > 1e12 ? modTime : modTime * 1000;
+};
+
+// Ermittelt zuverlässig den Zeitstempel einer Datei (bevorzugt modificationTime, sonst Datum im Namen)
+const resolveEffectiveTimestampMs = (modTime, fileName) => {
+  const modMs = normalizeModTimeMs(modTime);
+  if (modMs > 0) return modMs;
+  return extractDateMsFromFilename(fileName);
 };
 
 function MainApp() {
@@ -130,24 +157,27 @@ function MainApp() {
       for (const entryUri of entries) {
         const info = await FileSystem.getInfoAsync(entryUri);
         if (info.exists && !info.isDirectory) {
-          const rawTail = decodeURIComponent(entryUri.split('/').pop() || '');
-          const cleanFileName = rawTail.includes(':')
-            ? rawTail.split(':').pop()
-            : rawTail;
+          const cleanFileName = extractFileNameOnly(entryUri);
+          const effectiveMs = resolveEffectiveTimestampMs(info.modificationTime, cleanFileName);
 
           fileInfos.push({
             uri: entryUri,
-            name: cleanFileName || 'Datei',
+            name: cleanFileName,
             size: info.size || 0,
-            modificationTime: info.modificationTime || 0,
-            modMs: normalizeModTimeMs(info.modificationTime),
+            effectiveMs,
           });
         }
       }
 
-      // Nach Änderungsdatum absteigend sortieren: Index 0 ist die aktuellste Datei
-      fileInfos.sort((a, b) => b.modMs - a.modMs);
+      // Absteigend nach Zeitstempel sortieren; bei Gleichstand nach Dateinamen absteigend (neuestes Datum/Name zuerst)
+      fileInfos.sort((a, b) => {
+        if (b.effectiveMs !== a.effectiveMs) {
+          return b.effectiveMs - a.effectiveMs;
+        }
+        return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
+      });
 
+      // Index 0 ist garantiert die aktuellste/neueste Datei
       const latestFile = fileInfos.length > 0 ? fileInfos[0] : null;
       const deletableFiles = fileInfos.length > 1 ? fileInfos.slice(1) : [];
       const deletableBytes = deletableFiles.reduce((sum, f) => sum + (f.size || 0), 0);
@@ -329,7 +359,7 @@ function MainApp() {
       return { freed: 0, count: 0 };
     }
 
-    // Index 0 ist die aktuellste Datei -> wird behalten; alle ab Index 1 werden gelöscht
+    // fresh.files[0] ist die aktuellste Datei und bleibt immer erhalten
     const filesToDelete = fresh.files.slice(1);
     let freed = 0;
     let deletedCount = 0;
@@ -381,24 +411,28 @@ function MainApp() {
     }
   };
 
-  // Großer runder Haupt-Button: Prüft wenn nichts zum Löschen da ist, löscht wenn ältere Dateien vorhanden sind
+  const totalDeletableCount = folders.reduce((s, f) => s + (f.deletableCount || 0), 0);
+  const totalDeletableBytes = folders.reduce((s, f) => s + (f.deletableBytes || 0), 0);
+  const hasFilesToDelete = totalDeletableCount > 0;
+
   const handleBigCirclePress = async () => {
     if (isScanning || isCleaning) return;
 
     if (folders.length === 0) {
-      Alert.alert('Keine Ordner', 'Bitte wähle zuerst über „+ Ordner hinzufügen“ mindestens einen Ordner aus.');
+      Alert.alert(
+        'Keine Ordner',
+        'Bitte wähle zuerst über „+ Ordner hinzufügen“ mindestens einen Ordner aus.'
+      );
       return;
     }
 
     const currentDeletable = folders.reduce((s, f) => s + (f.deletableCount || 0), 0);
 
-    // Grün: Nichts zum Löschen -> Ordner neu prüfen
     if (currentDeletable === 0) {
       await refreshAllFolders(folders, true);
       return;
     }
 
-    // Rot: Dateien zum Löschen vorhanden -> Bestätigen & Löschen (neueste bleibt)
     Alert.alert(
       `${currentDeletable} Datei(en) löschen?`,
       `Alle ${currentDeletable} älteren Datei(en) (${formatBytes(
@@ -482,10 +516,6 @@ function MainApp() {
       ]
     );
   };
-
-  const totalDeletableCount = folders.reduce((s, f) => s + (f.deletableCount || 0), 0);
-  const totalDeletableBytes = folders.reduce((s, f) => s + (f.deletableBytes || 0), 0);
-  const hasFilesToDelete = totalDeletableCount > 0;
 
   if (isLoading) {
     return (
@@ -600,19 +630,11 @@ function MainApp() {
           <Text style={styles.addFolderBtnText}>+ Ordner hinzufügen</Text>
         </TouchableOpacity>
 
-        {/* LISTE DER AUSGEWÄHLTEN ORDNER */}
+        {/* SCHRIFTZUG AUSGEWÄHLTE ORDNER */}
         <View style={styles.listHeaderRow}>
           <Text style={[styles.sectionHeader, { color: theme.text }]}>
             Ausgewählte Ordner ({folders.length})
           </Text>
-          {folders.length > 0 && (
-            <TouchableOpacity
-              onPress={() => refreshAllFolders(folders, true)}
-              disabled={isScanning || isCleaning}
-            >
-              <Text style={[styles.refreshLink, { color: theme.primary }]}>🔄 Neu prüfen</Text>
-            </TouchableOpacity>
-          )}
         </View>
 
         {folders.length === 0 ? (
@@ -677,7 +699,7 @@ function MainApp() {
                     {folder.latestFile.name} ({formatBytes(folder.latestFile.size)})
                   </Text>
                   <Text style={[styles.latestTime, { color: theme.textSecondary }]}>
-                    Geändert: {formatDate(folder.latestFile.modificationTime)}
+                    Stand: {formatDate(folder.latestFile.effectiveMs)}
                   </Text>
                 </View>
               ) : (
@@ -782,8 +804,8 @@ function MainApp() {
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
                       Tippe auf „+ Ordner hinzufügen“, um einen Ordner auszuwählen. Wiederhole den
-                      Vorgang für weitere Ordner – in der Liste wird jeweils übersichtlich der
-                      Ordnername angezeigt.
+                      Vorgang für weitere Ordner – in der Liste wird jeweils der Ordnername
+                      angezeigt.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
@@ -792,9 +814,9 @@ function MainApp() {
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
                       • Grün umrandet (ALLES SAUBER): Es sind keine älteren Dateien vorhanden. Ein
                       Tipp prüft alle ausgewählten Ordner erneut auf neue Dateien.{'\n'}• Rot
-                      umrandet (Anzahl sichtbar): Zeigt an, wie viele ältere Dateien insgesamt
-                      gelöscht werden können. Ein Tipp startet die Bereinigung – die jeweils
-                      aktuellste Datei pro Ordner bleibt dabei immer erhalten.
+                      umrandet (Anzahl sichtbar): Zeigt an, wie viele ältere Dateien gelöscht werden
+                      können. Ein Tipp startet die Bereinigung – die jeweils aktuellste Datei pro
+                      Ordner bleibt dabei immer erhalten.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
@@ -970,7 +992,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 20,
+    marginBottom: 22,
   },
   addFolderBtnText: {
     color: '#FFFFFF',
@@ -979,17 +1001,14 @@ const styles = StyleSheet.create({
   },
   listHeaderRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 10,
+    marginBottom: 12,
+    paddingHorizontal: 2,
   },
   sectionHeader: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '700',
-  },
-  refreshLink: {
-    fontSize: 13,
-    fontWeight: '700',
+    letterSpacing: 0.1,
   },
   emptyBox: {
     padding: 28,
