@@ -203,13 +203,12 @@ function MainApp() {
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  // Prüft zuverlässig, ob ein SAF-Eintrag ein Unterordner ist (auch wenn isDirectory unklar ist)
-  const tryReadSubdirectory = async (entryUri, cleanName) => {
+  // Versucht einen Eintrag direkt als Verzeichnis auszulesen; liefert null, wenn es eine Datei ist
+  const tryReadDirectoryEntries = async (dirUri) => {
     try {
-      const subEntries = await FileSystem.StorageAccessFramework.readDirectoryAsync(entryUri);
-      return subEntries;
+      const subEntries = await FileSystem.StorageAccessFramework.readDirectoryAsync(dirUri);
+      return Array.isArray(subEntries) ? subEntries : null;
     } catch (e) {
-      // Falls kein Verzeichnis (z. B. reguläre Datei), null zurückgeben
       return null;
     }
   };
@@ -220,7 +219,8 @@ function MainApp() {
       if (visitedUris.has(dirUri)) return;
       visitedUris.add(dirUri);
 
-      const entries = await FileSystem.StorageAccessFramework.readDirectoryAsync(dirUri);
+      const entries = await tryReadDirectoryEntries(dirUri);
+      if (!entries) return;
 
       for (const entryUri of entries) {
         if (visitedUris.has(entryUri)) continue;
@@ -233,52 +233,20 @@ function MainApp() {
         }
 
         const cleanName = extractFileNameOnly(entryUri);
-        const looksLikeFolder =
-          (info && info.isDirectory === true) ||
-          (!cleanName.includes('.') && (!info || info.size === 0 || info.size === undefined));
 
-        if (includeSubfolders && looksLikeFolder) {
-          const subEntries = await tryReadSubdirectory(entryUri, cleanName);
-          if (Array.isArray(subEntries)) {
-            visitedUris.add(entryUri);
-            for (const subUri of subEntries) {
-              if (visitedUris.has(subUri)) continue;
-              let subInfo = null;
-              try {
-                subInfo = await FileSystem.getInfoAsync(subUri);
-              } catch (e) {
-                subInfo = null;
-              }
-              const subName = extractFileNameOnly(subUri);
-              const subIsDir =
-                (subInfo && subInfo.isDirectory === true) ||
-                (!subName.includes('.') && (!subInfo || subInfo.size === 0 || subInfo.size === undefined));
-
-              if (subIsDir) {
-                await collectFilesRecursively(
-                  subUri,
-                  includeSubfolders,
-                  allowedExtensions,
-                  outFiles,
-                  visitedUris
-                );
-              } else if (!subInfo || subInfo.exists !== false) {
-                if (matchesExtensionFilter(subName, allowedExtensions)) {
-                  const effectiveMs = resolveEffectiveTimestampMs(
-                    subInfo ? subInfo.modificationTime : 0,
-                    subName
-                  );
-                  const copyIndex = extractCopyIndex(subName);
-                  outFiles.push({
-                    uri: subUri,
-                    name: subName,
-                    size: (subInfo && subInfo.size) || 0,
-                    effectiveMs,
-                    copyIndex,
-                  });
-                }
-              }
-            }
+        // Wenn Unterordner aktiv sind und der Eintrag kein explizites Verzeichnis-Nein hat:
+        // zuerst prüfen, ob er sich als Unterordner öffnen lässt
+        if (includeSubfolders && (!info || info.isDirectory !== false)) {
+          const isExplicitDir = info && info.isDirectory === true;
+          const subEntries = await tryReadDirectoryEntries(entryUri);
+          if (Array.isArray(subEntries) && (isExplicitDir || subEntries.length > 0 || !cleanName.includes('.'))) {
+            await collectFilesRecursively(
+              entryUri,
+              includeSubfolders,
+              allowedExtensions,
+              outFiles,
+              visitedUris
+            );
             continue;
           }
         }
