@@ -84,7 +84,6 @@ const formatDate = (msTimestamp) => {
   }
 };
 
-// Extrahiert ausschließlich den reinen Ordnernamen ohne übergeordnete Pfade
 const extractFolderNameOnly = (uri) => {
   try {
     const decoded = decodeURIComponent(uri);
@@ -97,7 +96,6 @@ const extractFolderNameOnly = (uri) => {
   }
 };
 
-// Extrahiert den reinen Dateinamen ohne Pfad
 const extractFileNameOnly = (entryUri) => {
   try {
     const decoded = decodeURIComponent(entryUri);
@@ -109,7 +107,6 @@ const extractFileNameOnly = (entryUri) => {
   }
 };
 
-// Liest optional Datum (YYYY-MM-DD) und Uhrzeit (HH-MM-SS oder HH-MM) aus dem Dateinamen
 const extractDateTimeMsFromFilename = (fileName) => {
   const dateMatch = fileName.match(/(20\d{2})[-_.](\d{2})[-_.](\d{2})/);
   if (!dateMatch) return 0;
@@ -129,7 +126,6 @@ const extractDateTimeMsFromFilename = (fileName) => {
   return Number.isNaN(dt.getTime()) ? 0 : dt.getTime();
 };
 
-// Extrahiert einen eventuellen Kopie-Index wie "(1)", "(2)" am Ende des Dateinamens
 const extractCopyIndex = (fileName) => {
   const match = fileName.match(/\((\d+)\)\.[^.]+$/);
   return match ? Number(match[1]) : 0;
@@ -140,7 +136,6 @@ const normalizeModTimeMs = (modTime) => {
   return modTime > 1e12 ? modTime : modTime * 1000;
 };
 
-// Ermittelt den genauesten Zeitstempel (inkl. Uhrzeit) einer Datei
 const resolveEffectiveTimestampMs = (modTime, fileName) => {
   const modMs = normalizeModTimeMs(modTime);
   const nameMs = extractDateTimeMsFromFilename(fileName);
@@ -181,6 +176,32 @@ const matchesExtensionFilter = (fileName, allowedExtensions) => {
   return allowedExtensions.some((ext) => lowerName.endsWith(ext));
 };
 
+// Baut aus einer Document-URI ggf. eine Tree-URI, falls SAF das für readDirectoryAsync erwartet
+const buildCandidateDirUris = (rootTreeUri, entryUri) => {
+  const candidates = [entryUri];
+  try {
+    const docMarker = '/document/';
+    const treeMarker = '/tree/';
+    const docIdx = entryUri.indexOf(docMarker);
+    const treeIdx = rootTreeUri.indexOf(treeMarker);
+
+    if (docIdx !== -1 && treeIdx !== -1) {
+      const prefix = entryUri.slice(0, docIdx);
+      const docPart = decodeURIComponent(entryUri.slice(docIdx + docMarker.length));
+      const rootTreePart = decodeURIComponent(
+        rootTreeUri.slice(treeIdx + treeMarker.length).split('/')[0]
+      );
+      const altUri = `${prefix}/tree/${encodeURIComponent(rootTreePart)}/document/${encodeURIComponent(docPart)}`;
+      if (!candidates.includes(altUri)) {
+        candidates.push(altUri);
+      }
+    }
+  } catch (e) {
+    // Fallback ignorieren
+  }
+  return candidates;
+};
+
 function MainApp() {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -203,23 +224,36 @@ function MainApp() {
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  // Versucht einen Eintrag direkt als Verzeichnis auszulesen; liefert null, wenn es eine Datei ist
-  const tryReadDirectoryEntries = async (dirUri) => {
-    try {
-      const subEntries = await FileSystem.StorageAccessFramework.readDirectoryAsync(dirUri);
-      return Array.isArray(subEntries) ? subEntries : null;
-    } catch (e) {
-      return null;
+  // Liest ein Verzeichnis über mögliche SAF-URI-Varianten aus
+  const readDirWithCandidates = async (rootTreeUri, targetUri) => {
+    const candidates = buildCandidateDirUris(rootTreeUri, targetUri);
+    for (const uri of candidates) {
+      try {
+        const res = await FileSystem.StorageAccessFramework.readDirectoryAsync(uri);
+        if (Array.isArray(res)) {
+          return { entries: res, resolvedUri: uri };
+        }
+      } catch (e) {
+        // Nächsten Kandidaten testen
+      }
     }
+    return { entries: null, resolvedUri: targetUri };
   };
 
   // Sammelt rekursiv Dateien aus einem SAF-Verzeichnis (inklusive Unterordner)
   const collectFilesRecursively = useCallback(
-    async (dirUri, includeSubfolders, allowedExtensions, outFiles, visitedUris = new Set()) => {
+    async (
+      rootTreeUri,
+      dirUri,
+      includeSubfolders,
+      allowedExtensions,
+      outFiles,
+      visitedUris = new Set()
+    ) => {
       if (visitedUris.has(dirUri)) return;
       visitedUris.add(dirUri);
 
-      const entries = await tryReadDirectoryEntries(dirUri);
+      const { entries } = await readDirWithCandidates(rootTreeUri, dirUri);
       if (!entries) return;
 
       for (const entryUri of entries) {
@@ -234,14 +268,13 @@ function MainApp() {
 
         const cleanName = extractFileNameOnly(entryUri);
 
-        // Wenn Unterordner aktiv sind und der Eintrag kein explizites Verzeichnis-Nein hat:
-        // zuerst prüfen, ob er sich als Unterordner öffnen lässt
-        if (includeSubfolders && (!info || info.isDirectory !== false)) {
-          const isExplicitDir = info && info.isDirectory === true;
-          const subEntries = await tryReadDirectoryEntries(entryUri);
-          if (Array.isArray(subEntries) && (isExplicitDir || subEntries.length > 0 || !cleanName.includes('.'))) {
+        // Wenn Unterordner aktiv sind: zuerst prüfen, ob sich der Eintrag als Unterordner öffnen lässt
+        if (includeSubfolders) {
+          const subResult = await readDirWithCandidates(rootTreeUri, entryUri);
+          if (Array.isArray(subResult.entries)) {
             await collectFilesRecursively(
-              entryUri,
+              rootTreeUri,
+              subResult.resolvedUri,
               includeSubfolders,
               allowedExtensions,
               outFiles,
@@ -290,7 +323,13 @@ function MainApp() {
 
       try {
         const fileInfos = [];
-        await collectFilesRecursively(uri, includeSubfolders, allowedExtensions, fileInfos);
+        await collectFilesRecursively(
+          uri,
+          uri,
+          includeSubfolders,
+          allowedExtensions,
+          fileInfos
+        );
 
         fileInfos.sort((a, b) => {
           if (b.effectiveMs !== a.effectiveMs) {
