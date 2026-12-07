@@ -12,6 +12,7 @@ import {
   Platform,
   StatusBar,
   ImageBackground,
+  TextInput,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -117,7 +118,6 @@ const extractDateTimeMsFromFilename = (fileName) => {
   const month = Number(dateMatch[2]) - 1;
   const day = Number(dateMatch[3]);
 
-  // Sucht nach Uhrzeit nach dem Datum (z. B. _10-07-30 oder _10-07 oder 10:07)
   const afterDate = fileName.slice((dateMatch.index || 0) + dateMatch[0].length);
   const timeMatch = afterDate.match(/[-_T\s](\d{2})[-:.](\d{2})(?:[-:.](\d{2}))?/);
 
@@ -145,9 +145,7 @@ const resolveEffectiveTimestampMs = (modTime, fileName) => {
   const modMs = normalizeModTimeMs(modTime);
   const nameMs = extractDateTimeMsFromFilename(fileName);
 
-  // Wenn modificationTime vorhanden ist, nutzen; falls kein Zeitstempel aus modificationTime kommt, Dateinamen-Datum/Zeit nutzen
   if (modMs > 0) {
-    // Falls modificationTime nur auf Mitternacht (00:00:00) steht und im Namen eine Uhrzeit steckt, Uhrzeit addieren
     const d = new Date(modMs);
     if (
       d.getHours() === 0 &&
@@ -165,11 +163,31 @@ const resolveEffectiveTimestampMs = (modTime, fileName) => {
   return nameMs;
 };
 
+// Wandelt einen Filter-String wie ".json, zip; .bak" in eine normalisierte Liste [".json", ".zip", ".bak"] um
+const parseExtensionsFilter = (rawFilter) => {
+  if (!rawFilter || typeof rawFilter !== 'string') return [];
+  const trimmed = rawFilter.trim().toLowerCase();
+  if (!trimmed || trimmed === 'alle' || trimmed === '*') return [];
+
+  return trimmed
+    .split(/[,;\s]+/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((ext) => (ext.startsWith('.') ? ext : `.${ext}`));
+};
+
+const matchesExtensionFilter = (fileName, allowedExtensions) => {
+  if (!allowedExtensions || allowedExtensions.length === 0) return true;
+  const lowerName = fileName.toLowerCase();
+  return allowedExtensions.some((ext) => lowerName.endsWith(ext));
+};
+
 function MainApp() {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isScanning, setIsScanning] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
+  const [progressText, setProgressText] = useState('');
 
   const [stats, setStats] = useState({
     totalFreedBytes: 0,
@@ -180,72 +198,114 @@ function MainApp() {
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [manualExpanded, setManualExpanded] = useState(false);
 
+  // Modal für Ordner-Optionen (Unterordner & Dateityp-Filter)
+  const [activeFolderOptionsId, setActiveFolderOptionsId] = useState(null);
+  const [draftIncludeSubfolders, setDraftIncludeSubfolders] = useState(false);
+  const [draftExtensionsText, setDraftExtensionsText] = useState('');
+
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  const inspectSingleFolder = useCallback(async (folderMeta) => {
-    const { id, uri } = folderMeta;
-    const pureName = extractFolderNameOnly(uri);
-    try {
-      const entries = await FileSystem.StorageAccessFramework.readDirectoryAsync(uri);
+  // Sammelt rekursiv Dateien aus einem SAF-Verzeichnis (optional inklusive Unterordner)
+  const collectFilesRecursively = useCallback(
+    async (dirUri, includeSubfolders, allowedExtensions, outFiles) => {
+      const entries = await FileSystem.StorageAccessFramework.readDirectoryAsync(dirUri);
 
-      const fileInfos = [];
       for (const entryUri of entries) {
         const info = await FileSystem.getInfoAsync(entryUri);
-        if (info.exists && !info.isDirectory) {
-          const cleanFileName = extractFileNameOnly(entryUri);
-          const effectiveMs = resolveEffectiveTimestampMs(info.modificationTime, cleanFileName);
-          const copyIndex = extractCopyIndex(cleanFileName);
+        if (!info.exists) continue;
 
-          fileInfos.push({
-            uri: entryUri,
-            name: cleanFileName,
-            size: info.size || 0,
-            effectiveMs,
-            copyIndex,
-          });
+        if (info.isDirectory) {
+          if (includeSubfolders) {
+            await collectFilesRecursively(
+              entryUri,
+              includeSubfolders,
+              allowedExtensions,
+              outFiles
+            );
+          }
+          continue;
         }
+
+        const cleanFileName = extractFileNameOnly(entryUri);
+        if (!matchesExtensionFilter(cleanFileName, allowedExtensions)) {
+          continue;
+        }
+
+        const effectiveMs = resolveEffectiveTimestampMs(info.modificationTime, cleanFileName);
+        const copyIndex = extractCopyIndex(cleanFileName);
+
+        outFiles.push({
+          uri: entryUri,
+          name: cleanFileName,
+          size: info.size || 0,
+          effectiveMs,
+          copyIndex,
+        });
       }
+    },
+    []
+  );
 
-      // 1. Nach Datum + Uhrzeit (effectiveMs) absteigend sortieren (spätere Uhrzeit zuerst)
-      // 2. Bei exakt gleichem Zeitstempel nach Kopie-Index ((1) vor Original) und Namen sortieren
-      fileInfos.sort((a, b) => {
-        if (b.effectiveMs !== a.effectiveMs) {
-          return b.effectiveMs - a.effectiveMs;
-        }
-        if (b.copyIndex !== a.copyIndex) {
-          return b.copyIndex - a.copyIndex;
-        }
-        return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
-      });
+  const inspectSingleFolder = useCallback(
+    async (folderMeta) => {
+      const { id, uri } = folderMeta;
+      const includeSubfolders = Boolean(folderMeta.includeSubfolders);
+      const extensionsFilter =
+        typeof folderMeta.extensionsFilter === 'string'
+          ? folderMeta.extensionsFilter
+          : '';
+      const allowedExtensions = parseExtensionsFilter(extensionsFilter);
+      const pureName = extractFolderNameOnly(uri);
 
-      // Index 0 ist die aktuellste Datei (neuestes Datum + späteste Uhrzeit)
-      const latestFile = fileInfos.length > 0 ? fileInfos[0] : null;
-      const deletableFiles = fileInfos.length > 1 ? fileInfos.slice(1) : [];
-      const deletableBytes = deletableFiles.reduce((sum, f) => sum + (f.size || 0), 0);
+      try {
+        const fileInfos = [];
+        await collectFilesRecursively(uri, includeSubfolders, allowedExtensions, fileInfos);
 
-      return {
-        id,
-        uri,
-        label: pureName,
-        files: fileInfos,
-        latestFile,
-        deletableCount: deletableFiles.length,
-        deletableBytes,
-        error: null,
-      };
-    } catch (err) {
-      return {
-        id,
-        uri,
-        label: pureName,
-        files: [],
-        latestFile: null,
-        deletableCount: 0,
-        deletableBytes: 0,
-        error: 'Ordner nicht zugänglich',
-      };
-    }
-  }, []);
+        // 1. Nach Datum + Uhrzeit absteigend (spätere Uhrzeit zuerst)
+        // 2. Bei Gleichstand nach Kopie-Index ((1) vor Original) und Namen
+        fileInfos.sort((a, b) => {
+          if (b.effectiveMs !== a.effectiveMs) {
+            return b.effectiveMs - a.effectiveMs;
+          }
+          if (b.copyIndex !== a.copyIndex) {
+            return b.copyIndex - a.copyIndex;
+          }
+          return b.name.localeCompare(a.name, 'de', { numeric: true, sensitivity: 'base' });
+        });
+
+        const latestFile = fileInfos.length > 0 ? fileInfos[0] : null;
+        const deletableFiles = fileInfos.length > 1 ? fileInfos.slice(1) : [];
+        const deletableBytes = deletableFiles.reduce((sum, f) => sum + (f.size || 0), 0);
+
+        return {
+          id,
+          uri,
+          label: pureName,
+          includeSubfolders,
+          extensionsFilter,
+          files: fileInfos,
+          latestFile,
+          deletableCount: deletableFiles.length,
+          deletableBytes,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          id,
+          uri,
+          label: pureName,
+          includeSubfolders,
+          extensionsFilter,
+          files: [],
+          latestFile: null,
+          deletableCount: 0,
+          deletableBytes: 0,
+          error: 'Ordner nicht zugänglich',
+        };
+      }
+    },
+    [collectFilesRecursively]
+  );
 
   const refreshAllFolders = useCallback(
     async (folderList, showFeedback = false) => {
@@ -310,6 +370,8 @@ function MainApp() {
             parsedFolders.map((f) => ({
               ...f,
               label: extractFolderNameOnly(f.uri),
+              includeSubfolders: Boolean(f.includeSubfolders),
+              extensionsFilter: f.extensionsFilter || '',
             }))
           );
         }
@@ -323,10 +385,12 @@ function MainApp() {
   }, [inspectSingleFolder]);
 
   const persistFoldersList = async (list) => {
-    const cleanMeta = list.map(({ id, uri }) => ({
-      id,
-      uri,
-      label: extractFolderNameOnly(uri),
+    const cleanMeta = list.map((item) => ({
+      id: item.id,
+      uri: item.uri,
+      label: extractFolderNameOnly(item.uri),
+      includeSubfolders: Boolean(item.includeSubfolders),
+      extensionsFilter: item.extensionsFilter || '',
     }));
     await AsyncStorage.setItem(STORAGE_KEYS.FOLDERS, JSON.stringify(cleanMeta));
   };
@@ -347,6 +411,54 @@ function MainApp() {
     };
     setStats(newStats);
     await AsyncStorage.setItem(STORAGE_KEYS.STATS, JSON.stringify(newStats));
+  };
+
+  const openFolderOptions = (folder) => {
+    setActiveFolderOptionsId(folder.id);
+    setDraftIncludeSubfolders(Boolean(folder.includeSubfolders));
+    setDraftExtensionsText(folder.extensionsFilter || '');
+  };
+
+  const saveFolderOptions = async () => {
+    if (!activeFolderOptionsId) return;
+
+    const normalizedFilter = draftExtensionsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((ext) => {
+        const lower = ext.toLowerCase();
+        if (lower === 'alle' || lower === '*') return lower;
+        return lower.startsWith('.') ? lower : `.${lower}`;
+      })
+      .join(', ');
+
+    const updatedMetaList = folders.map((f) =>
+      f.id === activeFolderOptionsId
+        ? {
+            ...f,
+            includeSubfolders: draftIncludeSubfolders,
+            extensionsFilter: normalizedFilter,
+          }
+        : f
+    );
+
+    setActiveFolderOptionsId(null);
+    await persistFoldersList(updatedMetaList);
+
+    if (Platform.OS !== 'web') {
+      setIsScanning(true);
+      try {
+        const reinspected = await Promise.all(
+          updatedMetaList.map((f) => inspectSingleFolder(f))
+        );
+        setFolders(reinspected);
+      } finally {
+        setIsScanning(false);
+      }
+    } else {
+      setFolders(updatedMetaList);
+    }
   };
 
   const addFolderViaPicker = async () => {
@@ -377,6 +489,8 @@ function MainApp() {
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         uri: selectedUri,
         label: extractFolderNameOnly(selectedUri),
+        includeSubfolders: false,
+        extensionsFilter: '',
       };
 
       const inspected = await inspectSingleFolder(newMeta);
@@ -394,18 +508,22 @@ function MainApp() {
     await persistFoldersList(updated);
   };
 
-  const cleanSingleFolderKeepLatest = async (targetFolder) => {
+  // Löscht ältere Dateien eines Ordners mit Fortschritts-Callback (current, total)
+  const cleanSingleFolderKeepLatest = async (targetFolder, onStepProgress) => {
     const fresh = await inspectSingleFolder(targetFolder);
     if (fresh.error || fresh.files.length <= 1) {
       return { freed: 0, count: 0 };
     }
 
-    // fresh.files[0] ist die Datei mit dem neuesten Datum und der spätesten Uhrzeit -> bleibt erhalten
     const filesToDelete = fresh.files.slice(1);
     let freed = 0;
     let deletedCount = 0;
 
-    for (const file of filesToDelete) {
+    for (let i = 0; i < filesToDelete.length; i += 1) {
+      const file = filesToDelete[i];
+      if (onStepProgress) {
+        onStepProgress(i + 1, filesToDelete.length);
+      }
       try {
         await FileSystem.StorageAccessFramework.deleteAsync(file.uri, {
           idempotent: true,
@@ -421,17 +539,30 @@ function MainApp() {
   };
 
   const executeCleanAllFolders = async () => {
+    const plannedTotal = folders.reduce(
+      (sum, f) => sum + Math.max(0, (f.deletableCount || 0)),
+      0
+    );
+
     setIsCleaning(true);
+    setProgressText(plannedTotal > 0 ? `Lösche 1 von ${plannedTotal}...` : 'Lösche...');
+
     let totalFreed = 0;
     let totalDeleted = 0;
+    let processedCounter = 0;
 
     try {
       for (const folder of folders) {
-        const res = await cleanSingleFolderKeepLatest(folder);
+        const res = await cleanSingleFolderKeepLatest(folder, () => {
+          processedCounter += 1;
+          const totalDisplay = Math.max(plannedTotal, processedCounter);
+          setProgressText(`Lösche ${processedCounter} von ${totalDisplay}...`);
+        });
         totalFreed += res.freed;
         totalDeleted += res.count;
       }
 
+      setProgressText('Aktualisiere...');
       const reinspected = await Promise.all(
         folders.map((f) => inspectSingleFolder(f))
       );
@@ -447,6 +578,7 @@ function MainApp() {
       );
     } finally {
       setIsCleaning(false);
+      setProgressText('');
     }
   };
 
@@ -499,9 +631,14 @@ function MainApp() {
           text: 'Löschen',
           style: 'destructive',
           onPress: async () => {
+            const countInFolder = fresh.deletableCount;
             setIsCleaning(true);
+            setProgressText(`Lösche 1 von ${countInFolder}...`);
             try {
-              const res = await cleanSingleFolderKeepLatest(fresh);
+              const res = await cleanSingleFolderKeepLatest(fresh, (current, total) => {
+                setProgressText(`Lösche ${current} von ${total}...`);
+              });
+              setProgressText('Aktualisiere...');
               const reinspected = await Promise.all(
                 folders.map((f) => inspectSingleFolder(f))
               );
@@ -516,6 +653,7 @@ function MainApp() {
               );
             } finally {
               setIsCleaning(false);
+              setProgressText('');
             }
           },
         },
@@ -610,8 +748,10 @@ function MainApp() {
                     size="large"
                     color={hasFilesToDelete ? theme.danger : theme.success}
                   />
-                  <Text style={[styles.circleSubText, { color: theme.textSecondary, marginTop: 8 }]}>
-                    {isCleaning ? 'Lösche...' : 'Prüfe...'}
+                  <Text style={[styles.circleProgressText, { color: theme.text, marginTop: 8 }]}>
+                    {isCleaning
+                      ? progressText || 'Lösche...'
+                      : 'Prüfe...'}
                   </Text>
                 </>
               ) : hasFilesToDelete ? (
@@ -688,76 +828,189 @@ function MainApp() {
             </Text>
           </View>
         ) : (
-          folders.map((folder) => (
-            <View
-              key={folder.id}
-              style={[
-                styles.folderCard,
-                { backgroundColor: theme.card, borderColor: theme.border },
-              ]}
-            >
-              <View style={styles.folderTopRow}>
-                <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={[styles.folderTitle, { color: theme.text }]} numberOfLines={1}>
-                    📁 {folder.label}
-                  </Text>
-                  <Text style={[styles.folderMeta, { color: theme.textSecondary }]}>
-                    {folder.error
-                      ? folder.error
-                      : `${folder.files.length} Datei${folder.files.length === 1 ? '' : 'en'} gesamt • ${
-                          folder.deletableCount
-                        } löschbar (${formatBytes(folder.deletableBytes)})`}
-                  </Text>
+          folders.map((folder) => {
+            const activeExtList = parseExtensionsFilter(folder.extensionsFilter);
+            return (
+              <View
+                key={folder.id}
+                style={[
+                  styles.folderCard,
+                  { backgroundColor: theme.card, borderColor: theme.border },
+                ]}
+              >
+                <View style={styles.folderTopRow}>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={[styles.folderTitle, { color: theme.text }]} numberOfLines={1}>
+                      📁 {folder.label}
+                    </Text>
+                    <Text style={[styles.folderMeta, { color: theme.textSecondary }]}>
+                      {folder.error
+                        ? folder.error
+                        : `${folder.files.length} Datei${folder.files.length === 1 ? '' : 'en'} gesamt • ${
+                            folder.deletableCount
+                          } löschbar (${formatBytes(folder.deletableBytes)})`}
+                    </Text>
+
+                    <View style={styles.badgesRow}>
+                      <View style={[styles.badge, { backgroundColor: theme.cardAlt }]}>
+                        <Text style={[styles.badgeText, { color: theme.textSecondary }]}>
+                          {folder.includeSubfolders ? 'Mit Unterordnern' : 'Nur Hauptordner'}
+                        </Text>
+                      </View>
+                      <View style={[styles.badge, { backgroundColor: theme.primaryLight }]}>
+                        <Text style={[styles.badgeText, { color: theme.primary }]}>
+                          {activeExtList.length > 0
+                            ? `Filter: ${activeExtList.join(', ')}`
+                            : 'Filter: Alle Typen'}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+
+                  <View style={styles.actionChipsCol}>
+                    <TouchableOpacity
+                      style={[styles.removeChip, { backgroundColor: theme.cardAlt }]}
+                      onPress={() => removeFolderFromSelection(folder.id)}
+                    >
+                      <Text style={[styles.removeChipText, { color: theme.textSecondary }]}>
+                        Entfernen
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[
+                        styles.filterChip,
+                        { backgroundColor: theme.cardAlt, marginTop: 6 },
+                      ]}
+                      onPress={() => openFolderOptions(folder)}
+                    >
+                      <Text style={[styles.filterChipText, { color: theme.primary }]}>
+                        Filter & Ordner
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
 
-                <TouchableOpacity
-                  style={[styles.removeChip, { backgroundColor: theme.cardAlt }]}
-                  onPress={() => removeFolderFromSelection(folder.id)}
-                >
-                  <Text style={[styles.removeChipText, { color: theme.textSecondary }]}>
-                    Entfernen
+                {folder.latestFile ? (
+                  <View
+                    style={[
+                      styles.latestFileBox,
+                      { backgroundColor: theme.successLight, borderColor: theme.success },
+                    ]}
+                  >
+                    <Text style={[styles.latestLabel, { color: theme.success }]}>
+                      ★ Aktuellste Datei (bleibt erhalten):
+                    </Text>
+                    <Text style={[styles.latestName, { color: theme.text }]} numberOfLines={1}>
+                      {folder.latestFile.name} ({formatBytes(folder.latestFile.size)})
+                    </Text>
+                    <Text style={[styles.latestTime, { color: theme.textSecondary }]}>
+                      Stand: {formatDate(folder.latestFile.effectiveMs)}
+                    </Text>
+                  </View>
+                ) : (
+                  <Text style={[styles.noFilesHint, { color: theme.textSecondary }]}>
+                    Keine passenden Dateien in diesem Ordner vorhanden.
                   </Text>
-                </TouchableOpacity>
+                )}
+
+                {folder.deletableCount > 0 && (
+                  <TouchableOpacity
+                    style={[styles.singleCleanBtn, { backgroundColor: theme.dangerLight }]}
+                    onPress={() => handleCleanOneFolder(folder)}
+                    disabled={isCleaning}
+                  >
+                    <Text style={[styles.singleCleanText, { color: theme.danger }]}>
+                      {isCleaning && progressText
+                        ? progressText
+                        : `Nur diesen Ordner bereinigen (${folder.deletableCount} löschen)`}
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
-
-              {folder.latestFile ? (
-                <View
-                  style={[
-                    styles.latestFileBox,
-                    { backgroundColor: theme.successLight, borderColor: theme.success },
-                  ]}
-                >
-                  <Text style={[styles.latestLabel, { color: theme.success }]}>
-                    ★ Aktuellste Datei (bleibt erhalten):
-                  </Text>
-                  <Text style={[styles.latestName, { color: theme.text }]} numberOfLines={1}>
-                    {folder.latestFile.name} ({formatBytes(folder.latestFile.size)})
-                  </Text>
-                  <Text style={[styles.latestTime, { color: theme.textSecondary }]}>
-                    Stand: {formatDate(folder.latestFile.effectiveMs)}
-                  </Text>
-                </View>
-              ) : (
-                <Text style={[styles.noFilesHint, { color: theme.textSecondary }]}>
-                  Keine Dateien in diesem Ordner vorhanden.
-                </Text>
-              )}
-
-              {folder.deletableCount > 0 && (
-                <TouchableOpacity
-                  style={[styles.singleCleanBtn, { backgroundColor: theme.dangerLight }]}
-                  onPress={() => handleCleanOneFolder(folder)}
-                  disabled={isCleaning}
-                >
-                  <Text style={[styles.singleCleanText, { color: theme.danger }]}>
-                    Nur diesen Ordner bereinigen ({folder.deletableCount} löschen)
-                  </Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          ))
+            );
+          })
         )}
       </ScrollView>
+
+      {/* MODAL FÜR ORDNER-FILTER & UNTERORDNER */}
+      <Modal
+        visible={Boolean(activeFolderOptionsId)}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => setActiveFolderOptionsId(null)}
+      >
+        <View style={[styles.centerModalOverlay, { backgroundColor: theme.modalOverlay }]}>
+          <View
+            style={[
+              styles.optionsCard,
+              { backgroundColor: theme.card, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.optionsTitle, { color: theme.text }]}>
+              Ordner-Einstellungen
+            </Text>
+
+            <View style={styles.optionSwitchRow}>
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={[styles.settingTitle, { color: theme.text }]}>
+                  Unterordner einbeziehen
+                </Text>
+                <Text style={[styles.settingDesc, { color: theme.textSecondary }]}>
+                  Prüft auch Dateien in Datums-Unterordnern.
+                </Text>
+              </View>
+              <Switch
+                value={draftIncludeSubfolders}
+                onValueChange={setDraftIncludeSubfolders}
+                trackColor={{ false: '#CBD5E1', true: theme.primary }}
+                thumbColor={'#FFFFFF'}
+              />
+            </View>
+
+            <View style={{ marginTop: 16 }}>
+              <Text style={[styles.settingTitle, { color: theme.text, marginBottom: 4 }]}>
+                Dateityp-Filter (Endungen)
+              </Text>
+              <Text style={[styles.settingDesc, { color: theme.textSecondary, marginBottom: 8 }]}>
+                Kommagetrennt angeben (z. B. .json, .zip, .bak) oder leer lassen für alle Dateien.
+              </Text>
+              <TextInput
+                value={draftExtensionsText}
+                onChangeText={setDraftExtensionsText}
+                placeholder=".json, .zip, .bak"
+                placeholderTextColor={theme.textSecondary}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={[
+                  styles.extInput,
+                  {
+                    backgroundColor: theme.bg,
+                    color: theme.text,
+                    borderColor: theme.border,
+                  },
+                ]}
+              />
+            </View>
+
+            <View style={styles.optionsBtnRow}>
+              <TouchableOpacity
+                style={[styles.optionCancelBtn, { backgroundColor: theme.cardAlt }]}
+                onPress={() => setActiveFolderOptionsId(null)}
+              >
+                <Text style={[styles.optionCancelText, { color: theme.text }]}>
+                  Abbrechen
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.optionSaveBtn, { backgroundColor: theme.primary }]}
+                onPress={saveFolderOptions}
+              >
+                <Text style={styles.optionSaveText}>Speichern</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* EINSTELLUNGS-MODAL */}
       <Modal
@@ -838,8 +1091,9 @@ function MainApp() {
                       1. Mehrere Ordner auswählen
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
-                      Tippe auf „+ Ordner hinzufügen“, um Ordner auszuwählen. In der Liste wird
-                      jeweils der Ordnername angezeigt.
+                      Tippe auf „+ Ordner hinzufügen“, um Ordner auszuwählen. Über „Filter &
+                      Ordner“ kannst du Unterordner einbeziehen und Dateitypen wie .json, .zip oder
+                      .bak festlegen.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
@@ -847,15 +1101,16 @@ function MainApp() {
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
                       • Grün (ALLES SAUBER): Tipp prüft alle Ordner neu.{'\n'}• Rot (Anzahl
-                      sichtbar): Tipp löscht ältere Dateien; die Datei mit dem neuesten Datum und der
-                      spätesten Uhrzeit bleibt erhalten.
+                      sichtbar): Tipp löscht ältere Dateien mit Fortschrittsanzeige; die Datei mit
+                      dem neuesten Datum und der spätesten Uhrzeit bleibt erhalten.
                     </Text>
 
                     <Text style={[styles.manualHeading, { color: theme.text }]}>
                       3. Lokale Datenspeicherung
                     </Text>
                     <Text style={[styles.manualText, { color: theme.textSecondary }]}>
-                      Ordnerauswahl, Design-Modus und Speicherstatistik bleiben lokal erhalten.
+                      Ordnerauswahl, Filter, Design-Modus und Speicherstatistik bleiben lokal
+                      erhalten.
                     </Text>
                   </View>
                 )}
@@ -959,7 +1214,7 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     elevation: 3,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
@@ -986,6 +1241,11 @@ const styles = StyleSheet.create({
   circleSubText: {
     fontSize: 12,
     marginTop: 3,
+    textAlign: 'center',
+  },
+  circleProgressText: {
+    fontSize: 12,
+    fontWeight: '700',
     textAlign: 'center',
   },
   freedSummaryText: {
@@ -1063,6 +1323,24 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 3,
   },
+  badgesRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  badge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  badgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  actionChipsCol: {
+    alignItems: 'flex-end',
+  },
   removeChip: {
     paddingHorizontal: 10,
     paddingVertical: 5,
@@ -1071,6 +1349,15 @@ const styles = StyleSheet.create({
   removeChipText: {
     fontSize: 11,
     fontWeight: '600',
+  },
+  filterChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  filterChipText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   latestFileBox: {
     marginTop: 10,
@@ -1105,6 +1392,60 @@ const styles = StyleSheet.create({
   },
   singleCleanText: {
     fontSize: 12,
+    fontWeight: '700',
+  },
+  centerModalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  optionsCard: {
+    width: '100%',
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 18,
+  },
+  optionsTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    marginBottom: 14,
+  },
+  optionSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  extInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  optionsBtnRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+    marginTop: 20,
+  },
+  optionCancelBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  optionCancelText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  optionSaveBtn: {
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  optionSaveText: {
+    color: '#FFFFFF',
+    fontSize: 13,
     fontWeight: '700',
   },
   modalOverlay: {
