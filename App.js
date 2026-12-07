@@ -163,7 +163,6 @@ const resolveEffectiveTimestampMs = (modTime, fileName) => {
   return nameMs;
 };
 
-// Wandelt einen Filter-String wie ".json, zip; .bak" in eine normalisierte Liste [".json", ".zip", ".bak"] um
 const parseExtensionsFilter = (rawFilter) => {
   if (!rawFilter || typeof rawFilter !== 'string') return [];
   const trimmed = rawFilter.trim().toLowerCase();
@@ -198,46 +197,109 @@ function MainApp() {
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [manualExpanded, setManualExpanded] = useState(false);
 
-  // Modal für Ordner-Optionen (Unterordner & Dateityp-Filter)
   const [activeFolderOptionsId, setActiveFolderOptionsId] = useState(null);
-  const [draftIncludeSubfolders, setDraftIncludeSubfolders] = useState(false);
+  const [draftIncludeSubfolders, setDraftIncludeSubfolders] = useState(true);
   const [draftExtensionsText, setDraftExtensionsText] = useState('');
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  // Sammelt rekursiv Dateien aus einem SAF-Verzeichnis (optional inklusive Unterordner)
+  // Prüft zuverlässig, ob ein SAF-Eintrag ein Unterordner ist (auch wenn isDirectory unklar ist)
+  const tryReadSubdirectory = async (entryUri, cleanName) => {
+    try {
+      const subEntries = await FileSystem.StorageAccessFramework.readDirectoryAsync(entryUri);
+      return subEntries;
+    } catch (e) {
+      // Falls kein Verzeichnis (z. B. reguläre Datei), null zurückgeben
+      return null;
+    }
+  };
+
+  // Sammelt rekursiv Dateien aus einem SAF-Verzeichnis (inklusive Unterordner)
   const collectFilesRecursively = useCallback(
-    async (dirUri, includeSubfolders, allowedExtensions, outFiles) => {
+    async (dirUri, includeSubfolders, allowedExtensions, outFiles, visitedUris = new Set()) => {
+      if (visitedUris.has(dirUri)) return;
+      visitedUris.add(dirUri);
+
       const entries = await FileSystem.StorageAccessFramework.readDirectoryAsync(dirUri);
 
       for (const entryUri of entries) {
-        const info = await FileSystem.getInfoAsync(entryUri);
-        if (!info.exists) continue;
+        if (visitedUris.has(entryUri)) continue;
 
-        if (info.isDirectory) {
-          if (includeSubfolders) {
-            await collectFilesRecursively(
-              entryUri,
-              includeSubfolders,
-              allowedExtensions,
-              outFiles
-            );
+        let info = null;
+        try {
+          info = await FileSystem.getInfoAsync(entryUri);
+        } catch (e) {
+          info = null;
+        }
+
+        const cleanName = extractFileNameOnly(entryUri);
+        const looksLikeFolder =
+          (info && info.isDirectory === true) ||
+          (!cleanName.includes('.') && (!info || info.size === 0 || info.size === undefined));
+
+        if (includeSubfolders && looksLikeFolder) {
+          const subEntries = await tryReadSubdirectory(entryUri, cleanName);
+          if (Array.isArray(subEntries)) {
+            visitedUris.add(entryUri);
+            for (const subUri of subEntries) {
+              if (visitedUris.has(subUri)) continue;
+              let subInfo = null;
+              try {
+                subInfo = await FileSystem.getInfoAsync(subUri);
+              } catch (e) {
+                subInfo = null;
+              }
+              const subName = extractFileNameOnly(subUri);
+              const subIsDir =
+                (subInfo && subInfo.isDirectory === true) ||
+                (!subName.includes('.') && (!subInfo || subInfo.size === 0 || subInfo.size === undefined));
+
+              if (subIsDir) {
+                await collectFilesRecursively(
+                  subUri,
+                  includeSubfolders,
+                  allowedExtensions,
+                  outFiles,
+                  visitedUris
+                );
+              } else if (!subInfo || subInfo.exists !== false) {
+                if (matchesExtensionFilter(subName, allowedExtensions)) {
+                  const effectiveMs = resolveEffectiveTimestampMs(
+                    subInfo ? subInfo.modificationTime : 0,
+                    subName
+                  );
+                  const copyIndex = extractCopyIndex(subName);
+                  outFiles.push({
+                    uri: subUri,
+                    name: subName,
+                    size: (subInfo && subInfo.size) || 0,
+                    effectiveMs,
+                    copyIndex,
+                  });
+                }
+              }
+            }
+            continue;
           }
+        }
+
+        if (info && info.exists === false) continue;
+        if (info && info.isDirectory === true) continue;
+
+        if (!matchesExtensionFilter(cleanName, allowedExtensions)) {
           continue;
         }
 
-        const cleanFileName = extractFileNameOnly(entryUri);
-        if (!matchesExtensionFilter(cleanFileName, allowedExtensions)) {
-          continue;
-        }
-
-        const effectiveMs = resolveEffectiveTimestampMs(info.modificationTime, cleanFileName);
-        const copyIndex = extractCopyIndex(cleanFileName);
+        const effectiveMs = resolveEffectiveTimestampMs(
+          info ? info.modificationTime : 0,
+          cleanName
+        );
+        const copyIndex = extractCopyIndex(cleanName);
 
         outFiles.push({
           uri: entryUri,
-          name: cleanFileName,
-          size: info.size || 0,
+          name: cleanName,
+          size: (info && info.size) || 0,
           effectiveMs,
           copyIndex,
         });
@@ -249,7 +311,8 @@ function MainApp() {
   const inspectSingleFolder = useCallback(
     async (folderMeta) => {
       const { id, uri } = folderMeta;
-      const includeSubfolders = Boolean(folderMeta.includeSubfolders);
+      const includeSubfolders =
+        folderMeta.includeSubfolders === undefined ? true : Boolean(folderMeta.includeSubfolders);
       const extensionsFilter =
         typeof folderMeta.extensionsFilter === 'string'
           ? folderMeta.extensionsFilter
@@ -261,8 +324,6 @@ function MainApp() {
         const fileInfos = [];
         await collectFilesRecursively(uri, includeSubfolders, allowedExtensions, fileInfos);
 
-        // 1. Nach Datum + Uhrzeit absteigend (spätere Uhrzeit zuerst)
-        // 2. Bei Gleichstand nach Kopie-Index ((1) vor Original) und Namen
         fileInfos.sort((a, b) => {
           if (b.effectiveMs !== a.effectiveMs) {
             return b.effectiveMs - a.effectiveMs;
@@ -362,7 +423,13 @@ function MainApp() {
         const parsedFolders = savedFolders !== null ? JSON.parse(savedFolders) : [];
         if (parsedFolders.length > 0 && Platform.OS !== 'web') {
           const inspected = await Promise.all(
-            parsedFolders.map((f) => inspectSingleFolder(f))
+            parsedFolders.map((f) =>
+              inspectSingleFolder({
+                ...f,
+                includeSubfolders:
+                  f.includeSubfolders === undefined ? true : Boolean(f.includeSubfolders),
+              })
+            )
           );
           setFolders(inspected);
         } else {
@@ -370,7 +437,8 @@ function MainApp() {
             parsedFolders.map((f) => ({
               ...f,
               label: extractFolderNameOnly(f.uri),
-              includeSubfolders: Boolean(f.includeSubfolders),
+              includeSubfolders:
+                f.includeSubfolders === undefined ? true : Boolean(f.includeSubfolders),
               extensionsFilter: f.extensionsFilter || '',
             }))
           );
@@ -389,7 +457,8 @@ function MainApp() {
       id: item.id,
       uri: item.uri,
       label: extractFolderNameOnly(item.uri),
-      includeSubfolders: Boolean(item.includeSubfolders),
+      includeSubfolders:
+        item.includeSubfolders === undefined ? true : Boolean(item.includeSubfolders),
       extensionsFilter: item.extensionsFilter || '',
     }));
     await AsyncStorage.setItem(STORAGE_KEYS.FOLDERS, JSON.stringify(cleanMeta));
@@ -415,7 +484,9 @@ function MainApp() {
 
   const openFolderOptions = (folder) => {
     setActiveFolderOptionsId(folder.id);
-    setDraftIncludeSubfolders(Boolean(folder.includeSubfolders));
+    setDraftIncludeSubfolders(
+      folder.includeSubfolders === undefined ? true : Boolean(folder.includeSubfolders)
+    );
     setDraftExtensionsText(folder.extensionsFilter || '');
   };
 
@@ -489,7 +560,7 @@ function MainApp() {
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         uri: selectedUri,
         label: extractFolderNameOnly(selectedUri),
-        includeSubfolders: false,
+        includeSubfolders: true,
         extensionsFilter: '',
       };
 
@@ -508,7 +579,6 @@ function MainApp() {
     await persistFoldersList(updated);
   };
 
-  // Löscht ältere Dateien eines Ordners mit Fortschritts-Callback (current, total)
   const cleanSingleFolderKeepLatest = async (targetFolder, onStepProgress) => {
     const fresh = await inspectSingleFolder(targetFolder);
     if (fresh.error || fresh.files.length <= 1) {
@@ -709,7 +779,6 @@ function MainApp() {
         barStyle="light-content"
       />
 
-      {/* VOLLFLÄCHIGES PANORAMA-HEADER-BILD (./header.png) OHNE TEXTE IM HEADER */}
       <View style={styles.headerContainer}>
         <ImageBackground
           source={require('./header.png')}
@@ -719,7 +788,6 @@ function MainApp() {
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* GROSSER RUNDER AKTIONS-BUTTON (PRÜFEN & LÖSCHEN) */}
         <View style={styles.circleSection}>
           <TouchableOpacity
             activeOpacity={0.82}
@@ -789,7 +857,6 @@ function MainApp() {
           </Text>
         </View>
 
-        {/* ORDNER HINZUFÜGEN BUTTON */}
         <TouchableOpacity
           style={[styles.addFolderBtn, { backgroundColor: theme.primary }]}
           onPress={addFolderViaPicker}
@@ -798,7 +865,6 @@ function MainApp() {
           <Text style={styles.addFolderBtnText}>+ Ordner hinzufügen</Text>
         </TouchableOpacity>
 
-        {/* ZAHNRAD NEBEN AUSGEWÄHLTE ORDNER */}
         <View style={styles.listHeaderRow}>
           <Text style={[styles.sectionHeader, { color: theme.text }]}>
             Ausgewählte Ordner ({folders.length})
@@ -932,7 +998,6 @@ function MainApp() {
         )}
       </ScrollView>
 
-      {/* MODAL FÜR ORDNER-FILTER & UNTERORDNER */}
       <Modal
         visible={Boolean(activeFolderOptionsId)}
         animationType="fade"
@@ -956,7 +1021,7 @@ function MainApp() {
                   Unterordner einbeziehen
                 </Text>
                 <Text style={[styles.settingDesc, { color: theme.textSecondary }]}>
-                  Prüft auch Dateien in Datums-Unterordnern.
+                  Prüft auch Dateien in Unterordnern.
                 </Text>
               </View>
               <Switch
@@ -1012,7 +1077,6 @@ function MainApp() {
         </View>
       </Modal>
 
-      {/* EINSTELLUNGS-MODAL */}
       <Modal
         visible={settingsVisible}
         animationType="slide"
