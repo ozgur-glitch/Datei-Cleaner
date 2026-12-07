@@ -176,7 +176,7 @@ const matchesExtensionFilter = (fileName, allowedExtensions) => {
   return allowedExtensions.some((ext) => lowerName.endsWith(ext));
 };
 
-// Erzeugt saubere SAF-URIs ohne doppeltes /tree/ für Haupt- und Unterordner
+// Liefert immer zuerst die unveränderte URI und danach ggf. alternative SAF-Varianten
 const buildCandidateDirUris = (entryUri) => {
   const candidates = [entryUri];
   try {
@@ -186,17 +186,14 @@ const buildCandidateDirUris = (entryUri) => {
     const treeIdx = entryUri.indexOf(treeMarker);
 
     if (docIdx !== -1 && treeIdx !== -1) {
-      // Basis-Authority: z.B. "content://com.android.externalstorage.documents"
       const authorityPrefix = entryUri.slice(0, treeIdx);
       const docPart = decodeURIComponent(entryUri.slice(docIdx + docMarker.length));
 
-      // Variante 2: Direkt als eigener Tree-URI (funktioniert zuverlässig auf Samsung/Android)
       const pureTreeUri = `${authorityPrefix}/tree/${encodeURIComponent(docPart)}`;
       if (!candidates.includes(pureTreeUri)) {
         candidates.push(pureTreeUri);
       }
 
-      // Variante 3: Tree + Document identisch auf den Unterordner gesetzt
       const matchingTreeDocUri = `${authorityPrefix}/tree/${encodeURIComponent(docPart)}/document/${encodeURIComponent(docPart)}`;
       if (!candidates.includes(matchingTreeDocUri)) {
         candidates.push(matchingTreeDocUri);
@@ -206,17 +203,6 @@ const buildCandidateDirUris = (entryUri) => {
     // Ignorieren
   }
   return candidates;
-};
-
-// Prüft, ob ein Eintrag sicher ein Ordner ist (und NIEMALS als Datei behandelt werden darf)
-const isEntryDirectory = (info, cleanName) => {
-  if (info && info.isDirectory === true) return true;
-  // Auf Android SAF haben Ordner oft size === 0 oder undefined und keine Dateiendung (z.B. "Uniformbestellungen")
-  const hasFileExtension = /\.[a-zA-Z0-9]{1,8}$/.test(cleanName);
-  if (!hasFileExtension && (!info || !info.size || info.size === 0)) {
-    return true;
-  }
-  return false;
 };
 
 function MainApp() {
@@ -241,22 +227,43 @@ function MainApp() {
 
   const theme = isDarkMode ? DARK_THEME : LIGHT_THEME;
 
-  const readDirWithCandidates = async (targetUri) => {
+  // Liest ein SAF-Verzeichnis aus; gibt { entries, error } zurück
+  const readDirSafely = async (targetUri) => {
     const candidates = buildCandidateDirUris(targetUri);
+    let lastError = null;
+
     for (const uri of candidates) {
       try {
         const res = await FileSystem.StorageAccessFramework.readDirectoryAsync(uri);
         if (Array.isArray(res)) {
-          return res;
+          return { entries: res, error: null };
         }
       } catch (e) {
-        // Nächsten Kandidaten probieren
+        lastError = e;
       }
     }
-    return null;
+
+    return {
+      entries: null,
+      error: lastError ? String(lastError.message || lastError) : 'Verzeichnis nicht lesbar',
+    };
   };
 
-  // Sortiert die Dateien eines einzelnen Verzeichnisses und trennt "behalten" (Index 0) von "löschbar" (Rest)
+  // Prüft, ob ein SAF-Eintrag ein Unterordner ist
+  const tryOpenAsSubfolder = async (entryUri, info) => {
+    if (info && info.isDirectory === true) {
+      const check = await readDirSafely(entryUri);
+      return Array.isArray(check.entries);
+    }
+    const cleanName = extractFileNameOnly(entryUri);
+    const hasExtension = /\.[a-zA-Z0-9]{1,8}$/.test(cleanName);
+    if (!hasExtension) {
+      const check = await readDirSafely(entryUri);
+      return Array.isArray(check.entries);
+    }
+    return false;
+  };
+
   const evaluateDirectoryFiles = (filesInDir) => {
     if (!filesInDir || filesInDir.length === 0) {
       return { latest: null, deletable: [] };
@@ -276,7 +283,6 @@ function MainApp() {
     };
   };
 
-  // Durchsucht ein Verzeichnis und optional alle Unterordner; wertet jeden Ordner einzeln aus
   const scanDirectoryTree = useCallback(
     async (
       dirUri,
@@ -288,8 +294,13 @@ function MainApp() {
       if (visited.has(dirUri)) return;
       visited.add(dirUri);
 
-      const entries = await readDirWithCandidates(dirUri);
-      if (!entries) return;
+      const { entries, error } = await readDirSafely(dirUri);
+      if (!entries) {
+        if (accumulator.allFiles.length === 0 && !accumulator.lastError) {
+          accumulator.lastError = error || 'Ordner nicht zugänglich';
+        }
+        return;
+      }
 
       const directFiles = [];
       const subDirUris = [];
@@ -306,13 +317,13 @@ function MainApp() {
 
         if (info && info.exists === false) continue;
 
-        const cleanName = extractFileNameOnly(entryUri);
-
-        if (isEntryDirectory(info, cleanName)) {
+        const isSubDir = await tryOpenAsSubfolder(entryUri, info);
+        if (isSubDir) {
           subDirUris.push(entryUri);
           continue;
         }
 
+        const cleanName = extractFileNameOnly(entryUri);
         if (!matchesExtensionFilter(cleanName, allowedExtensions)) {
           continue;
         }
@@ -332,7 +343,6 @@ function MainApp() {
         });
       }
 
-      // Dateien direkt in diesem Verzeichnis auswerten (neueste behalten, ältere löschen)
       if (directFiles.length > 0) {
         const { latest, deletable } = evaluateDirectoryFiles(directFiles);
         accumulator.allFiles.push(...directFiles);
@@ -342,7 +352,6 @@ function MainApp() {
         accumulator.deletableFiles.push(...deletable);
       }
 
-      // Falls aktiviert, alle gefundenen Unterordner rekursiv durchsuchen
       if (includeSubfolders && subDirUris.length > 0) {
         for (const subUri of subDirUris) {
           await scanDirectoryTree(
@@ -375,11 +384,11 @@ function MainApp() {
           allFiles: [],
           keptFiles: [],
           deletableFiles: [],
+          lastError: null,
         };
 
         await scanDirectoryTree(uri, includeSubfolders, allowedExtensions, accumulator);
 
-        // Für die Anzeige in der Karte die neueste behaltene Datei ermitteln
         accumulator.keptFiles.sort((a, b) => b.effectiveMs - a.effectiveMs);
         const latestFile =
           accumulator.keptFiles.length > 0 ? accumulator.keptFiles[0] : null;
@@ -400,7 +409,10 @@ function MainApp() {
           keptCount: accumulator.keptFiles.length,
           deletableCount: accumulator.deletableFiles.length,
           deletableBytes,
-          error: null,
+          error:
+            accumulator.allFiles.length === 0 && accumulator.lastError
+              ? accumulator.lastError
+              : null,
         };
       } catch (err) {
         return {
@@ -963,7 +975,7 @@ function MainApp() {
                     </Text>
                     <Text style={[styles.folderMeta, { color: theme.textSecondary }]}>
                       {folder.error
-                        ? folder.error
+                        ? `Zugriffshinweis: ${folder.error}`
                         : `${folder.files.length} Datei${folder.files.length === 1 ? '' : 'en'} gesamt • ${
                             folder.deletableCount
                           } löschbar (${formatBytes(folder.deletableBytes)})`}
